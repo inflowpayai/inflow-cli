@@ -158,7 +158,8 @@ function paymentSummary(
   else if (section === undefined) currentRequest = 'Payment not required';
   else if (section.kind === 'absent') currentRequest = 'No live challenge';
   else if (section.kind === 'error') currentRequest = 'Challenge could not be decoded';
-  else if (section.kind === 'none-inflow') currentRequest = 'Payment required; unsupported method';
+  else if (section.kind === 'challenges' && section.challenges.every(({ payable }) => payable === false))
+    currentRequest = 'Payment required; unsupported method';
   else currentRequest = 'Payment required';
   return {
     capability: protocol,
@@ -176,8 +177,8 @@ function protocolSummaryRows(result: CombinedInspectResult | CombinedInspectNoPa
   return [
     odpSummary(result.odp),
     aepSummary(result.aep, status),
-    paymentSummary('MPP', result.odp, result.aep, result.outcome === 'inspected' ? result.mpp : undefined, status),
     paymentSummary('x402', result.odp, result.aep, result.outcome === 'inspected' ? result.x402 : undefined, status),
+    paymentSummary('MPP', result.odp, result.aep, result.outcome === 'inspected' ? result.mpp : undefined, status),
   ];
 }
 
@@ -200,8 +201,8 @@ export function detectedProtocols(odp: OdpSection, aep: AepSection, mpp: MppSect
   const out: string[] = [];
   if (odp.kind === 'service') out.push('odp');
   if (aep.kind !== 'absent') out.push('aep');
-  if (mpp.kind === 'challenges' && mpp.challenges.length > 0) out.push('mpp');
   if (x402.kind === 'accepts' && x402.accepts.length > 0) out.push('x402');
+  if (mpp.kind === 'challenges' && mpp.challenges.some(({ payable }) => payable !== false)) out.push('mpp');
   return out;
 }
 
@@ -326,14 +327,6 @@ const MppSectionView: React.FC<{ section: MppSection }> = ({ section }) => {
     return (
       <Text>
         <Text bold>── MPP ──</Text> <Text dimColor>no live challenge at this URL</Text>
-      </Text>
-    );
-  }
-  if (section.kind === 'none-inflow') {
-    const methods = section.methods.length > 0 ? section.methods.join(', ') : '(unknown)';
-    return (
-      <Text>
-        <Text bold>── MPP ──</Text> <Text dimColor>{`advertised method(s) not payable by InFlow: ${methods}`}</Text>
       </Text>
     );
   }
@@ -491,14 +484,14 @@ export const CombinedInspectView: React.FC<CombinedInspectViewProps> = ({
           <AepSectionView section={result.aep} />
         </Box>
       )}
-      {result.mpp.kind !== 'absent' && (
-        <Box marginTop={1}>
-          <MppSectionView section={result.mpp} />
-        </Box>
-      )}
       {result.x402.kind !== 'absent' && (
         <Box marginTop={1}>
           <X402SectionView section={result.x402} />
+        </Box>
+      )}
+      {result.mpp.kind !== 'absent' && (
+        <Box marginTop={1}>
+          <MppSectionView section={result.mpp} />
         </Box>
       )}
       <OriginDiscoveryView discovery={discovery} />

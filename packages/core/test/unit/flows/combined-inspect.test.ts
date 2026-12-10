@@ -4,6 +4,7 @@ import { encodePaymentRequiredHeader } from '@inflowpayai/x402/http';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ServiceInspection } from '@offering-protocol/agent';
 import {
+  combinedPaymentOffers,
   type CombinedInspectEvent,
   reduceCombinedInspect,
   runCombinedInspectPipeline,
@@ -99,6 +100,84 @@ const odpInspect = {
 } satisfies ServiceInspection;
 
 describe('runCombinedInspectPipeline', () => {
+  it('preserves offers when the response carries only one payment protocol', async () => {
+    for (const [protocol, name, header] of [
+      ['mpp', 'WWW-Authenticate', renderChallengeHeader(mppChallenge())],
+      ['x402', 'PAYMENT-REQUIRED', x402Header()],
+    ] as const) {
+      mock402({ [name]: header });
+      const [event] = await collect();
+      expect(event?.type).toBe('inspected');
+      if (event?.type !== 'inspected') continue;
+      expect(combinedPaymentOffers(event.result.mpp, event.result.x402)).toMatchObject([{ protocol }]);
+    }
+  });
+  it('interleaves rails in default order without selecting Circle Gateway or losing Stripe', async () => {
+    const base = {
+      amount: '100',
+      network: 'inflow:1' as const,
+      payTo: 'recipient',
+      maxTimeoutSeconds: 300,
+      asset: 'USD',
+      extra: {},
+    };
+    const mpp = [
+      mppChallenge('card'),
+      mppChallenge('stripe'),
+      {
+        ...mppChallenge(),
+        id: 'mpp-instrument',
+        request: encode({ currency: 'USD', methodDetails: { rail: 'instrument' } }),
+      },
+      mppChallenge('tempo'),
+      { ...mppChallenge(), id: 'balance-first', request: encode({ currency: 'USDC' }) },
+      { ...mppChallenge(), id: 'balance-second' },
+      { ...mppChallenge(), id: 'usdt', request: encode({ currency: 'USDT' }) },
+      { ...mppChallenge(), id: 'pyusd', request: encode({ currency: 'PYUSD' }) },
+      { ...mppChallenge(), id: 'usd', request: encode({ currency: 'USD' }) },
+      { ...mppChallenge(), id: 'unrecognized-currency', request: encode({ currency: 'EUR' }) },
+      { ...mppChallenge(), id: 'subscription', intent: 'subscription' },
+    ];
+    mock402({
+      'WWW-Authenticate': mpp.map(renderChallengeHeader).join(', '),
+      'PAYMENT-REQUIRED': encodePaymentRequiredHeader({
+        x402Version: 2,
+        resource: { url: URL },
+        accepts: [
+          { ...base, scheme: 'instrument' },
+          { ...base, scheme: 'exact', extra: { name: 'GatewayWalletBatched' } },
+          { ...base, scheme: 'exact', network: 'eip155:8453' },
+          { ...base, scheme: 'balance' },
+          { ...base, scheme: 'unrecognized' },
+        ],
+      }),
+    });
+    const [event] = await collect();
+    expect(event?.type).toBe('inspected');
+    if (event?.type !== 'inspected') return;
+    const offers = combinedPaymentOffers(event.result.mpp, event.result.x402);
+    expect(offers.map((offer) => (offer.protocol === 'mpp' ? offer.challenge.id : offer.accept.scheme))).toEqual([
+      'balance',
+      'balance-first',
+      'balance-second',
+      'usdt',
+      'pyusd',
+      'exact',
+      'chal-tempo',
+      'instrument',
+      'mpp-instrument',
+      'usd',
+      'chal-stripe',
+      'chal-card',
+      'unrecognized',
+      'unrecognized-currency',
+      'subscription',
+    ]);
+    expect(offers.find((offer) => offer.protocol === 'mpp' && offer.challenge.method === 'stripe')).toMatchObject({
+      protocol: 'mpp',
+      challenge: { method: 'stripe', payable: false },
+    });
+  });
   it('reports a transport rejection even when the transport rejects with a string', async () => {
     const events: CombinedInspectEvent[] = [];
     await runCombinedInspectPipeline(
@@ -604,13 +683,12 @@ describe('runCombinedInspectPipeline', () => {
     if (event.result.mpp.kind === 'challenges') expect(event.result.mpp.challenges[0]?.method).toBe('tempo');
   });
 
-  it('MPP header present but only unsupported method challenges: none-inflow, carrying the offered method(s)', async () => {
-    mock402({ 'WWW-Authenticate': renderChallengeHeader(mppChallenge('other')) });
+  it('preserves a Stripe-only challenge and marks it unavailable', async () => {
+    mock402({ 'WWW-Authenticate': renderChallengeHeader(mppChallenge('stripe')) });
     const [event] = await collect();
     expect(event?.type).toBe('inspected');
     if (event?.type !== 'inspected') return;
-    expect(event.result.mpp.kind).toBe('none-inflow');
-    if (event.result.mpp.kind === 'none-inflow') expect(event.result.mpp.methods).toEqual(['other']);
+    expect(event.result.mpp).toMatchObject({ kind: 'challenges', challenges: [{ method: 'stripe', payable: false }] });
   });
 
   it('one side malformed surfaces as a section error, not a whole-command failure', async () => {

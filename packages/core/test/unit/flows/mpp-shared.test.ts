@@ -77,6 +77,16 @@ describe('filterPayableChallenges', () => {
     );
   });
 
+  it('uses the advertised method and intent pairs when deciding what the buyer can pay', () => {
+    const offers = [
+      { ...challenge('tempo'), intent: 'session' },
+      { ...challenge('inflow'), intent: 'session' },
+      { ...challenge('inflow'), intent: 'subscription' },
+      challenge('stripe'),
+    ];
+    expect(filterPayableChallenges(offers)).toEqual([offers[2]]);
+  });
+
   it('returns empty when no supported challenge method is present', () => {
     expect(filterPayableChallenges([challenge('other')])).toEqual([]);
   });

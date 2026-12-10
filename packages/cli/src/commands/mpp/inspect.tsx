@@ -151,6 +151,8 @@ export function challengeToFrame(challenge: DecodedChallenge): Record<string, un
   if (challenge.currency !== undefined) row['currency'] = challenge.currency;
   if (challenge.recipient !== undefined) row['recipient'] = challenge.recipient;
   if (challenge.rail !== undefined) row['rail'] = challenge.rail;
+  if (challenge.payable !== undefined) row['payable'] = challenge.payable;
+  if (challenge.paymentMethodTypes !== undefined) row['payment_method_types'] = challenge.paymentMethodTypes;
   if (challenge.instrumentId !== undefined) row['instrument_id'] = challenge.instrumentId;
   if (challenge.expires !== undefined) row['expires'] = challenge.expires;
   if (challenge.description !== undefined) row['description'] = challenge.description;

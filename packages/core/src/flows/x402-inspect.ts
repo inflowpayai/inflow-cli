@@ -5,6 +5,7 @@ import type { PaymentRequired } from '@inflowpayai/x402/http';
 import { sellerProbe, type SellerProbeOptions, type SellerProbeResult } from '@inflowpayai/x402-buyer/probe';
 import { PaymentInspectionBlockedError, type PaymentInspectionBlocked } from './payment-fetch.js';
 import { inspectionError } from './api-error.js';
+import { orderX402Offers } from './payment-offer-order.js';
 import {
   type AcceptsFilters,
   buildNoFilteredMatchMessage,
@@ -198,7 +199,7 @@ export async function runInspectPipeline(
     return;
   }
 
-  const accepts = fromFoundationRequirements(filtered.accepts);
+  const accepts = orderX402Offers(fromFoundationRequirements(filtered.accepts));
 
   const result: InspectResultAccepts = {
     outcome: 'accepts',

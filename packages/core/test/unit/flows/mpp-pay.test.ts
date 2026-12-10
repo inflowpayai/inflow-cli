@@ -337,6 +337,40 @@ async function collect(d: MppPayPipelineDeps): Promise<MppPayEvent[]> {
 }
 
 describe('runMppPayPipeline', () => {
+  it.each([
+    { filter: undefined, selected: 'chal-inflow' },
+    { filter: 'tempo', selected: 'chal-tempo' },
+    { filter: 'stripe', selected: undefined },
+  ])('selects a ranked eligible offer for method $filter', async ({ filter, selected }) => {
+    const offers = [
+      cardChallenge,
+      challenge('stripe'),
+      { ...challenge(), id: 'instrument', request: encode({ amount: '1', currency: 'USD' }) },
+      challenge('tempo'),
+      challenge(),
+    ];
+    server.use(
+      http.get(
+        SELLER,
+        () =>
+          new HttpResponse(null, {
+            status: 402,
+            headers: { 'WWW-Authenticate': offers.map(renderChallengeHeader).join(', ') },
+          }),
+      ),
+    );
+    const input = deps({ ...(filter === undefined ? {} : { paymentMethodFilter: filter }) });
+    const create = vi.spyOn(input.client, 'createTransaction').mockRejectedValue(new Error('Stop after selection'));
+    const events = await collect(input);
+    if (selected === undefined) {
+      expect(create).not.toHaveBeenCalled();
+      expect(events.at(-1)).toMatchObject({ type: 'errored', code: 'NO_FILTERED_MATCH' });
+    } else {
+      expect(create).toHaveBeenCalledTimes(1);
+      expect(create.mock.calls[0]?.[0].challenge.id).toBe(selected);
+    }
+  });
+
   it.each(
     ['Authorization', 'X-Payment', ' Payment-Authorization'].flatMap((header) =>
       [false, true].map((subscription) => ({ header, subscription })),

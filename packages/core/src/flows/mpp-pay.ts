@@ -37,6 +37,7 @@ import {
 } from './payment-fetch.js';
 import { decodeChallengeRequest, type DecodedChallenge, summarizeChallenge } from './mpp-decode.js';
 import { buildBodyAttachment } from './x402-pay.js';
+import { orderMppCharges } from './payment-offer-order.js';
 import {
   buildNoFilteredMatchMessage,
   type ChallengeFilters,
@@ -387,7 +388,7 @@ export async function runMppPayPipeline(deps: MppPayPipelineDeps, emit: (event: 
       return;
     }
 
-    let resolvedChallenges = selected;
+    let resolvedChallenges = orderMppCharges(selected);
     if (deps.intentFilter === 'subscription') {
       const fingerprints = subscriptionOptionFingerprints(selected);
       const seen = new Set<string>();

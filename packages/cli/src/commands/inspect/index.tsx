@@ -9,6 +9,7 @@ import {
   type AuthStorage,
   type Inflow,
   type IOdpResource,
+  combinedPaymentOffers,
   createTapFetch,
   parseHeaderFlags,
   runCombinedInspectPipeline,
@@ -186,13 +187,13 @@ export function buildCombinedFrame(result: CombinedInspectResult): Record<string
   const aep = aepFrame(result.aep, warnings);
 
   const mppRows = result.mpp.kind === 'challenges' ? result.mpp.challenges.map(challengeToFrame) : [];
-  if (result.mpp.kind === 'none-inflow') {
-    const offered = result.mpp.methods.length > 0 ? result.mpp.methods.join(', ') : '(unknown)';
+  if (result.mpp.kind === 'challenges' && result.mpp.challenges.every(({ payable }) => payable === false)) {
+    const methods = [...new Set(result.mpp.challenges.map(({ method }) => method))];
     warnings.push({
       protocol: 'mpp',
       code: 'NO_INFLOW_MATCH',
-      message: `WWW-Authenticate: Payment present, but no challenge uses a method the InFlow buyer can pay. Method(s) advertised: ${offered}.`,
-      methods: result.mpp.methods,
+      message: `WWW-Authenticate: Payment present, but no challenge uses a method the InFlow buyer can pay. Method(s) advertised: ${methods.join(', ')}.`,
+      methods,
     });
   } else if (result.mpp.kind === 'error') {
     warnings.push({ protocol: 'mpp', code: result.mpp.code, message: result.mpp.message });
@@ -223,6 +224,11 @@ export function buildCombinedFrame(result: CombinedInspectResult): Record<string
     aep,
     mpp: mppRows,
     x402: x402Rows,
+    payment_offers: combinedPaymentOffers(result.mpp, result.x402).map((offer) =>
+      offer.protocol === 'mpp'
+        ? { protocol: offer.protocol, ...challengeToFrame(offer.challenge) }
+        : { protocol: offer.protocol, ...acceptToFrame(offer.accept) },
+    ),
   };
   if (result.status !== undefined) frame['status'] = result.status;
   if (result.x402.kind === 'accepts') {
