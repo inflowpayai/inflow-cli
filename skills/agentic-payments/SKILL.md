@@ -77,17 +77,19 @@ to run `inflow vault unlock` themselves in a terminal, then retry `auth status`.
 
 ## Which protocol? - start here
 
-Before paying, decide which protocol the resource uses. **You do not choose it - the seller's 402 challenge decides.**
-An OpenAPI `prepare` or `call` result may provide a `next` array with payment commands, a URL, request options and
-`requiredInputs`. Follow the protocol selection table below, including MPP precedence when both are present;
-discovery metadata alone does not prove the account can pay its offers. Preserve the method, headers and body, and
-supply original values for redacted credentials. A pay command requests a fresh challenge; it does not resume the
-earlier response. A `payment-required` result is not payment authorization.
+Before paying, identify the offers the seller actually returned. Honor the user's chosen offer if the seller advertises
+it and the account can use it. Otherwise, choose the highest-ranked offer the account can use. Do not substitute a
+different offer for an explicit choice without asking.
 
-Start by inspecting the URL:
+An OpenAPI `prepare` or `call` result may provide a `next` array with payment commands, a URL, request options, and
+`requiredInputs`. Those handoffs have their own order; the ranking below applies to `inspect` output. Preserve the
+method, headers, and body, and restore original values for redacted credentials. A pay command requests a fresh
+challenge; it does not resume the earlier response. A `payment-required` result is not payment authorization.
+
+For a direct endpoint probe, inspect the URL:
 
 ```bash
-inflow inspect <url>
+inflow inspect <url> --format json
 ```
 
 An endpoint may require `--method`, repeatable `--header` values, and `--data` to supply its request body. Use the
@@ -97,21 +99,18 @@ discovery and return `document-inspected`, not payment terms. Other paths are en
 request and may perform the operation if the endpoint allows it; it is not inherently read-only. Document discovery
 and `decode` do not invoke the operation.
 
-Endpoint inspection decodes both MPP and x402 from the response. Read `detected`, then match the offers against what
-the account supports. For MPP, use `mpp subscribe` for `subscription` and `mpp pay` for a supported one-time charge.
-Do not treat a different advertised intent or payment method as supported merely because it uses MPP.
+Read `payment_offers` in order; `detected` is a protocol summary, not a preference list. By default, x402 balance
+comes before MPP balance, which comes before x402 exact blockchain payments. MPP Tempo, x402 instrument, MPP InFlow
+instrument, Stripe Link, and Visa CARD follow in that order. Skip offers marked `payable: false`, including Stripe.
+Use `mpp subscribe` for a subscription the user wants, not as a substitute for a one-time payment.
 
 If `detected` includes `aep` and also reveals a payment protocol, continue with the matching `mpp pay` or `x402 pay`;
 the payment commands perform AEP authentication before creating the payment transaction. If `aep.blocked` is true, AEP
 authentication is required before payment terms can be inspected; use `inflow aep fetch <url>` for access-only requests
 or ask whether to authenticate before attempting payment.
 
-| `detected` | Pay with |
-| --- | --- |
-| `["mpp"]` | `inflow mpp subscribe <url>` for a subscription challenge; otherwise `inflow mpp pay <url>` |
-| `["x402"]` | `inflow x402 pay <url>` |
-| `["mpp", "x402"]` | Use the matching MPP command - **MPP wins when both are present** |
-| `[]` (seller still returned 402) | Not InFlow-payable on this account. Stop and tell the user; check `warnings` for why. |
+Use the protocol and filters for the selected offer. If nothing is usable, stop and explain the reason; check `warnings`
+for any seller challenges the CLI could not decode or use.
 
 If `inspect` returns `outcome: "no-payment-required"`, the URL isn't paywalled - there's nothing to pay.
 
@@ -132,7 +131,7 @@ Do not run a separate `aep grant` just to continue payment.
 
 | Aspect | MPP | x402 |
 | --- | --- | --- |
-| Selected when the 402 carries | `WWW-Authenticate: Payment` | `PAYMENT-REQUIRED` (and no `WWW-Authenticate: Payment`) |
+| Seller challenge header | `WWW-Authenticate: Payment` | `PAYMENT-REQUIRED` |
 | Command prefix | `inflow mpp …` | `inflow x402 …` |
 | Matching model | The seller's challenge **pins the rail** - the buyer does not choose scheme/network/asset | Pay where the x402 `accepts` ∩ `supported.kinds` is non-empty |
 | Payment selection | `--payment-method`, `--intent`, `--currency`, `--rail`; `--instrument-id` selects a linked card | `--scheme`, `--network`, `--asset`, `--asset-name`; `--instrument-id` selects a linked card |
@@ -149,12 +148,12 @@ Throughout this section `<mpp|x402>` means "use your protocol's prefix." For the
 
 ```bash
 # 1. Inspect the URL; supply request parameters when the endpoint requires them
-inflow inspect <url>
+inflow inspect <url> --format json
 
 # (Already have the raw 402 header from a prior response? Decode it directly instead of re-probing:)
 inflow <mpp|x402> decode '<402 header value>'
 
-# 2. List what the buyer's account can pay with (use the protocol from `detected`)
+# 2. Check account support for the candidate offer's protocol
 inflow <mpp|x402> supported
 
 # 3. For balance-funded crypto payments only, check the candidate currency/asset(s)
@@ -170,13 +169,14 @@ you already hold (and also accepts a base64url credential / receipt). `supported
 `balances list` returns `available` per currency. Run the commands to see the exact shapes.
 
 For CARD, MPP `inflow` Instrument, or x402 `instrument` offers, skip wallet balance checks and funding instructions.
-Follow [Paying with a linked card](#paying-with-a-linked-card). For balance-funded crypto payments, decide whether you
-can pay using this table:
+Follow [Paying with a linked card](#paying-with-a-linked-card). Check balances only for a candidate funded from an
+InFlow wallet balance. If a default candidate is unusable, evaluate the next ranked candidate before asking the user
+to fund their account. An explicit user choice still requires confirmation before switching offers.
 
 | Condition | Meaning | Action |
 | --- | --- | --- |
 | No payable match between the seller and the buyer's `supported` methods | No payable rail | Stop → `NO_INFLOW_MATCH`. Tell the user the seller's rails aren't supported by their account. |
-| A match exists, but `balances.available < amount` for every match | Right rail, not enough funds | Stop → run `inflow deposit-addresses list`, surface the address(es) in full, ask the user to fund a matching network. |
+| Wallet balance is too low and no other allowed offer is usable | Not enough funds | Run `inflow deposit-addresses list`, surface the address(es) in full, and ask the user to fund a matching network. |
 | A match exists **and** ≥1 match has `balances.available ≥ amount` | Payable | Proceed to Step 2. |
 
 **Optional filters** narrow which offer to fulfil. They are AND-combined; an empty result fails with `NO_FILTERED_MATCH`.
@@ -205,7 +205,7 @@ inflow x402 pay <resource-url> --scheme instrument --format json
 ```
 
 Add `--instrument-id <uuid>` to either command for a specific card. Without a method or scheme filter, card funding is
-not guaranteed: x402 prefers balance, then exact, then Instrument; MPP selects from the seller's supported challenges.
+not guaranteed. Use the filters for the chosen offer to keep the payment command from selecting another rail.
 
 For CARD, supply `--merchant-url` and `--merchant-country` (two-letter country code). `--merchant-name` overrides the
 selected challenge's advertised merchant name. Use the merchant's official business information or information confirmed
