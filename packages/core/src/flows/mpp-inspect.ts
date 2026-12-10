@@ -3,18 +3,17 @@ import { sellerProbe, type SellerProbeOptions, type SellerProbeResult } from '@i
 import { type DecodedChallenge, summarizeChallenges } from './mpp-decode.js';
 import { inspectionError } from './api-error.js';
 import { PaymentInspectionBlockedError, type PaymentInspectionBlocked } from './payment-fetch.js';
+import { orderMppCharges } from './payment-offer-order.js';
 import {
   buildNoFilteredMatchMessage,
   type ChallengeFilters,
   filterChallenges,
-  filterPayableChallenges,
   hasAnyChallengeFilter,
   INVALID_402_CODE,
   resolveAcceptPaymentProbeOptions,
   isSuccessStatus,
   NO_FILTERED_MATCH_CODE,
-  NO_INFLOW_MATCH_CODE,
-  NO_INFLOW_MATCH_MESSAGE,
+  isPayableChallenge,
   UNEXPECTED_PROBE_STATUS_CODE,
 } from './mpp-shared.js';
 
@@ -31,7 +30,7 @@ export interface MppInspectResultNoPayment {
   bodySizeBytes: number;
 }
 
-/** Result frame when the seller responds 402 and at least one supported MPP challenge decoded cleanly. */
+/** Result frame when the seller responds with decoded MPP challenges. */
 export interface MppInspectResultChallenges {
   outcome: 'challenges';
   url: string;
@@ -64,7 +63,7 @@ export type MppInspectEvent =
  */
 export type MppHeaderParse =
   | { kind: 'absent' }
-  | { kind: 'parsed'; challenges: readonly MppChallenge[] }
+  | { kind: 'parsed'; challenges: readonly MppChallenge[]; realm: string }
   | { kind: 'error'; code: string; message: string };
 
 /** Read + decode the MPP challenge header(s) from a 402 probe response. Pure; performs no I/O and applies no filters. */
@@ -72,10 +71,16 @@ export function parseMppHeaderFromProbe(probe: SellerProbeResult): MppHeaderPars
   const headerValues = readHeaderAll(probe.headers, HEADERS.WWW_AUTHENTICATE);
   if (headerValues.length === 0) return { kind: 'absent' };
   try {
-    return { kind: 'parsed', challenges: parseChallengeHeaders(headerValues) };
+    const challenges = parseChallengeHeaders(headerValues);
+    const first = challenges[0];
+    return first === undefined ? { kind: 'absent' } : { kind: 'parsed', challenges, realm: first.realm };
   } catch (err) {
     return { kind: 'error', code: 'DECODE_FAILED', message: err instanceof Error ? err.message : String(err) };
   }
+}
+
+export function inspectMppChallenges(challenges: readonly MppChallenge[]): DecodedChallenge[] {
+  return summarizeChallenges(orderMppCharges(challenges), isPayableChallenge);
 }
 
 export function reduceMppInspect(state: MppInspectPhase, event: MppInspectEvent): MppInspectPhase {
@@ -168,24 +173,18 @@ export async function runMppInspectPipeline(
     return;
   }
 
-  const supportedChallenges = filterPayableChallenges(parse.challenges);
-  if (supportedChallenges.length === 0) {
-    emit({ type: 'errored', code: NO_INFLOW_MATCH_CODE, message: NO_INFLOW_MATCH_MESSAGE });
-    return;
-  }
-
   const filters: ChallengeFilters = {
     ...(deps.paymentMethodFilter !== undefined ? { paymentMethod: deps.paymentMethodFilter } : {}),
     ...(deps.intentFilter !== undefined ? { intent: deps.intentFilter } : {}),
     ...(deps.currencyFilter !== undefined ? { currency: deps.currencyFilter } : {}),
     ...(deps.railFilter !== undefined ? { rail: deps.railFilter } : {}),
   };
-  const filtered = filterChallenges(supportedChallenges, filters);
+  const filtered = filterChallenges(parse.challenges, filters);
   if (hasAnyChallengeFilter(filters) && filtered.length === 0) {
     emit({
       type: 'errored',
       code: NO_FILTERED_MATCH_CODE,
-      message: buildNoFilteredMatchMessage(supportedChallenges, filters),
+      message: buildNoFilteredMatchMessage(parse.challenges, filters),
     });
     return;
   }
@@ -198,7 +197,7 @@ export async function runMppInspectPipeline(
       url: deps.url,
       method: probeOptions.method,
       realm,
-      challenges: summarizeChallenges(filtered),
+      challenges: inspectMppChallenges(filtered),
     },
   });
 }

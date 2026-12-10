@@ -3,9 +3,10 @@ import { AepInspectError, type AepOpenApiOperationPolicy, type InspectServiceRes
 import type { ServiceInspection } from '@offering-protocol/agent';
 import { fromFoundationRequirements } from '@inflowpayai/x402-buyer';
 import { sellerProbe, type SellerProbeOptions, type SellerProbeResult } from '@inflowpayai/x402-buyer/probe';
-import { type DecodedChallenge, summarizeChallenges } from './mpp-decode.js';
-import { parseMppHeaderFromProbe } from './mpp-inspect.js';
-import { filterPayableChallenges, resolveAcceptPaymentProbeOptions } from './mpp-shared.js';
+import type { DecodedChallenge } from './mpp-decode.js';
+import { inspectMppChallenges, parseMppHeaderFromProbe } from './mpp-inspect.js';
+import { resolveAcceptPaymentProbeOptions } from './mpp-shared.js';
+import { orderX402Offers, rankPaymentOffers, type RankedPaymentOffer } from './payment-offer-order.js';
 import { excludeUnsupportedAccepts, isSuccessStatus, UNEXPECTED_PROBE_STATUS_CODE } from './x402-shared.js';
 import { parseX402HeaderFromProbe } from './x402-inspect.js';
 
@@ -13,20 +14,13 @@ import { parseX402HeaderFromProbe } from './x402-inspect.js';
  * Per-protocol view of a single 402 response, for the protocol-agnostic `inflow inspect`. Both sections are derived
  * from **one** `sellerProbe` call — MPP and x402 challenges ride the same 402, so there is exactly one HTTP request.
  *
- * Unlike `mpp pay` (which applies MPP-wins precedence when both protocols are present), inspect is informational and
- * reports both protocols independently. No caller filters are applied — top-level inspect is unfiltered discovery; use
- * `mpp inspect` / `x402 inspect` for filtered or fuller detail.
+ * Use `mpp inspect` or `x402 inspect` for protocol-specific filters and detail.
  */
 export type MppSection =
   /** No `WWW-Authenticate: Payment` header on the 402. */
   | { kind: 'absent' }
-  /** Header present and at least one supported MPP challenge decoded. */
+  /** Header present and decoded. */
   | { kind: 'challenges'; realm: string; challenges: readonly DecodedChallenge[] }
-  /**
-   * Header present and decoded, but advertised no method the InFlow buyer can fulfil. `methods` lists the distinct
-   * unsupported payment methods the seller did offer, so the caller can explain why nothing was payable.
-   */
-  | { kind: 'none-inflow'; methods: readonly string[] }
   /** Header present but the codec rejected it. */
   | { kind: 'error'; code: string; message: string };
 
@@ -251,20 +245,21 @@ async function buildOpenApiAepSection(deps: CombinedInspectPipelineDeps): Promis
   }
 }
 
-/** Build the MPP section from a 402 probe — decode header, then classify against the supported-method filter. */
+/** Decode and rank the seller's MPP offers. */
 export function buildMppSection(probe: SellerProbeResult): MppSection {
   const authenticate = probe.headers.get('www-authenticate');
   if (authenticate === null || !/(?:^|,)\s*Payment\s+/i.test(authenticate)) return { kind: 'absent' };
   const parse = parseMppHeaderFromProbe(probe);
   if (parse.kind === 'absent') return { kind: 'absent' };
   if (parse.kind === 'error') return { kind: 'error', code: parse.code, message: parse.message };
-  const supportedChallenges = filterPayableChallenges(parse.challenges);
-  if (supportedChallenges.length === 0) {
-    const methods = [...new Set(parse.challenges.map((c) => c.method))].sort((a, b) => a.localeCompare(b));
-    return { kind: 'none-inflow', methods };
-  }
-  const realm = supportedChallenges[0]?.realm ?? '';
-  return { kind: 'challenges', realm, challenges: summarizeChallenges(supportedChallenges) };
+  return { kind: 'challenges', realm: parse.realm, challenges: inspectMppChallenges(parse.challenges) };
+}
+
+export function combinedPaymentOffers(mpp: MppSection, x402: X402Section): RankedPaymentOffer[] {
+  return rankPaymentOffers(
+    mpp.kind === 'challenges' ? mpp.challenges : [],
+    x402.kind === 'accepts' ? x402.accepts : [],
+  );
 }
 
 /** Build the x402 section from a 402 probe — decode the `PAYMENT-REQUIRED` header into the buyer-facing accepts. */
@@ -277,7 +272,7 @@ export function buildX402Section(probe: SellerProbeResult): X402Section {
     kind: 'accepts',
     resource: decoded.resource.url,
     x402Version: decoded.x402Version,
-    accepts: fromFoundationRequirements(decoded.accepts),
+    accepts: orderX402Offers(fromFoundationRequirements(decoded.accepts)),
     ...(warning === undefined ? {} : { warning }),
     ...(decoded.extensions !== undefined ? { extensions: decoded.extensions } : {}),
   };

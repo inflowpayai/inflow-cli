@@ -687,38 +687,24 @@ creating AEP Grant, AEP Sign approval, invoking an ODP Action, or making a payme
 authentication. When a fresh OpenAPI policy proves AEP authentication is required, `inspect` stops at the AEP gate
 unless a compatible stored AEP session credential can reveal the downstream payment layer. Otherwise it probes the URL
 once and decodes both MPP and x402 challenges from the same 402 response — so you don't have to know the protocol before
-inspecting. This is the recommended first step: read `detected` to decide which rail owns the next action.
+inspecting. Start here to see which payment options the seller returned and which ones the CLI can use.
 
 Endpoint probing uses `--method`, `--data`, and `--header` and is deliberately unfiltered. For filtered probes or full
 per-protocol detail (pay-to, timeout, extras, challenge ids / digests), use [`inflow mpp inspect`](#mpp) /
 [`inflow x402 inspect`](#x402-inspect).
 
-TTY renders a `detected:` summary line, then ODP, AEP, MPP, and x402 sections. Each section shows details or a dim "none
-advertised" line; a protocol whose header is present but undecodable shows a one-line warning rather than failing the
-command. The x402 `Amount` is the seller's raw atomic units (decimals are not carried on the wire), and `Asset` is the
-full on-chain contract address / mint rendered verbatim — it is not a token symbol.
-
-```
-PAYMENT-REQUIRED for https://seller.example.com/api/widgets  ·  detected: mpp, x402
-
-── MPP ──  WWW-Authenticate: Payment  ·  realm mpp.example  ·  1 challenge
-Method  Intent  Amount  Currency  Rail
-------  ------  ------  --------  -------
-inflow  charge  0.10    USDC      balance
-
-── x402 ──  PAYMENT-REQUIRED  ·  x402Version 2  ·  2 accepts
-Scheme  Network                                  Amount  Asset
-------  ---------------------------------------  ------  ------------------------------------------
-exact   eip155:84532                             10000   0x036CbD53842c5426634e7929541eC2318f3dCF7e
-exact   solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1  10000   4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU
-
-Full detail (pay-to, timeout, extras, ids/digests): `inflow mpp inspect` / `inflow x402 inspect`, or --format json.
-```
+When both protocols return offers, the terminal displays the x402 section first and the MPP section second. Offers are
+ranked within each section. Both `inspect` and `mpp inspect` show returned Stripe challenges as unavailable for payment
+through the CLI. The x402 `Amount` is in raw atomic units; `Asset` is the full on-chain contract address or mint.
 
 Agent shape — fixed-shape arrays (`mpp` / `x402` are `[]` when a protocol is absent). `odp` is `{ available: false }`,
 adds `{ error: { code, message } }` for an ODP-scoped failure, or is
-`{ available: true, inspect: { document, service_origin } }` when advertised. `detected` lists the protocols that have
-at least one entry:
+`{ available: true, inspect: { document, service_origin } }` when advertised. `payment_offers` combines `mpp` and `x402`
+in default payment preference order, with a `protocol` field on each entry. Balance comes first, then blockchain, then
+InFlow instrument, with x402 ahead of MPP within each pair. Stripe Link and Visa CARD follow, in that order. MPP entries
+with `payable: false` are advertised but unsupported; `payable: true` means the CLI supports the method, not that the
+buyer is authenticated or has enough funds. `detected` does not include MPP when all returned MPP challenges are
+unsupported:
 
 ```jsonc
 {
@@ -742,6 +728,18 @@ at least one entry:
   ],
   "x402_resource": "https://www.seller.example.com/api/widgets",
   "x402_version": 2,
+  "payment_offers": [
+    {
+      "protocol": "x402",
+      "scheme": "exact",
+      "network": "eip155:84532",
+      "amount": "10000",
+      "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+      "pay_to": "0x2096...",
+      "max_timeout_seconds": 300,
+      "extra": { "name": "USDC", "version": "2" },
+    },
+  ],
 }
 ```
 

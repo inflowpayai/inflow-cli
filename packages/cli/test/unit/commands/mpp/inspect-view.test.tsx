@@ -101,7 +101,12 @@ describe('InspectView', () => {
                 renderChallengeHeader({
                   ...challenge(),
                   id: 'chal-2',
-                  request: encode({ amount: '20', currency: 'USDT', methodDetails: { rail: 'balance' } }),
+                  method: 'stripe',
+                  request: encode({
+                    amount: '100',
+                    currency: 'usd',
+                    methodDetails: { paymentMethodTypes: ['card', 'link'] },
+                  }),
                 }),
               ].join(', '),
             },
@@ -121,7 +126,8 @@ describe('InspectView', () => {
       await vi.waitFor(() => expect(onComplete).toHaveBeenCalledOnce());
       expect(view.lastFrame()).toContain('2 challenges');
       expect(view.lastFrame()).toContain('USDC');
-      expect(view.lastFrame()).toContain('USDT');
+      expect(view.lastFrame()).toContain('Unavailable');
+      expect(view.lastFrame()).toContain('card, link');
     } finally {
       view.unmount();
     }
@@ -286,7 +292,14 @@ describe('structured frames', () => {
             optionId: 'option-1',
             optionFingerprint: 'fingerprint-1',
           },
-          { id: 'chal-2', realm: 'mpp.test', method: 'inflow', intent: 'charge' },
+          {
+            id: 'chal-2',
+            realm: 'mpp.test',
+            method: 'stripe',
+            intent: 'charge',
+            payable: false,
+            paymentMethodTypes: ['link'],
+          },
         ],
       }),
     ).toEqual({
@@ -315,7 +328,14 @@ describe('structured frames', () => {
           option_id: 'option-1',
           option_fingerprint: 'fingerprint-1',
         },
-        { id: 'chal-2', realm: 'mpp.test', method: 'inflow', intent: 'charge' },
+        {
+          id: 'chal-2',
+          realm: 'mpp.test',
+          method: 'stripe',
+          intent: 'charge',
+          payable: false,
+          payment_method_types: ['link'],
+        },
       ],
     });
   });

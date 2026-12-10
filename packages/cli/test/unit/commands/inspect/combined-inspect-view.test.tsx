@@ -62,9 +62,9 @@ function mppHeader(method = 'inflow', subscription = false): string {
           recipient: '0x61d64bdb13debd1844defecd45cf737403de9813',
         }
       : {
-          amount: '0.10',
-          currency: 'USDC',
-          methodDetails: { rail: 'balance' },
+          amount: method === 'stripe' ? '100' : '0.10',
+          currency: method === 'stripe' ? 'usd' : 'USDC',
+          methodDetails: method === 'stripe' ? { paymentMethodTypes: ['card', 'link'] } : { rail: 'balance' },
           ...(subscription ? { periodCount: 1, periodUnit: 'month', subscriptionExpires: '2999-12-31T00:00:00Z' } : {}),
         };
   const challenge: MppChallenge = {
@@ -401,15 +401,13 @@ describe('CombinedInspectView', () => {
     expect(frame).toContain('Capability summary');
     expect(frame).toContain('Catalog unavailable');
     expect(frame).not.toContain('── ODP ──');
-    expect(frame).toContain('── MPP ──');
-    expect(frame).toContain('── x402 ──');
-    // MPP triage columns
-    for (const h of ['Method', 'Intent', 'Amount', 'Currency', 'Rail']) expect(frame).toContain(h);
-    expect(frame).toContain('USDC');
-    // x402 triage columns + the FULL asset string rendered verbatim (no truncation)
-    for (const h of ['Scheme', 'Network', 'Asset']) expect(frame).toContain(h);
-    expect(frame).toContain('eip155:84532');
-    expect(frame).toContain('0xUSDCcontractaddress0000000000000000000000');
+    expect(frame).not.toContain('Payment offers');
+    const sections = frame.match(/── x402 ──([\s\S]+)── MPP ──([\s\S]+)/);
+    expect(sections?.[1]).toMatch(/Scheme\s+Network\s+Amount\s+Asset/);
+    expect(sections?.[1]).toContain('eip155:84532');
+    expect(sections?.[1]).toContain('0xUSDCcontractaddress0000000000000000000000');
+    expect(sections?.[2]).toMatch(/Method\s+Intent\s+Amount\s+Currency\s+Rail/);
+    expect(sections?.[2]).toContain('USDC');
     expect(frame).not.toContain('Full detail:');
     unmount();
   });
@@ -460,15 +458,31 @@ describe('CombinedInspectView', () => {
     unmount();
   });
 
-  it('names the advertised unsupported method(s) in the none-inflow line', async () => {
+  it('shows advertised Stripe challenges as unavailable', async () => {
     vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
-      new Response('payment required', { status: 402, headers: { 'WWW-Authenticate': mppHeader('other') } }),
+      new Response('payment required', { status: 402, headers: { 'WWW-Authenticate': mppHeader('stripe') } }),
     );
     const { lastFrame, unmount } = renderView();
     await settle();
     const frame = lastFrame() ?? '';
     expect(frame).not.toContain('detected:');
-    expect(frame).toContain('not payable by InFlow: other');
+    expect(frame).toContain('stripe');
+    expect(frame).toContain('Unavailable');
+    expect(frame).toContain('card, link');
+    unmount();
+  });
+
+  it('shows Stripe support and seller payment types alongside x402', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response('payment required', {
+        status: 402,
+        headers: { 'WWW-Authenticate': mppHeader('stripe'), 'PAYMENT-REQUIRED': x402Header() },
+      }),
+    );
+    const { lastFrame, unmount } = renderView();
+    await settle();
+    const frame = lastFrame() ?? '';
+    expect(frame).toMatch(/── x402 ──[\s\S]+── MPP ──[\s\S]+stripe\s+charge[^\n]+Unavailable\s+card, link/);
     unmount();
   });
 

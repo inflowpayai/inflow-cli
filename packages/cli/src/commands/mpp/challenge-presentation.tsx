@@ -17,6 +17,12 @@ const CHALLENGE_COLUMNS: ReadonlyArray<TableColumn<DecodedChallenge>> = [
   { header: 'Amount', cell: displayAmount },
   { header: 'Currency', cell: (challenge) => orDash(challenge.currency) },
   { header: 'Rail', cell: (challenge) => (challenge.rail === 'instrument' ? 'Linked card' : orDash(challenge.rail)) },
+  {
+    header: 'CLI support',
+    cell: (challenge) =>
+      challenge.payable === false ? 'Unavailable' : orDash(challenge.payable ? 'Supported' : undefined),
+  },
+  { header: 'Seller accepts', cell: (challenge) => orDash(challenge.paymentMethodTypes?.join(', ')) },
 ];
 
 interface DetailRow {

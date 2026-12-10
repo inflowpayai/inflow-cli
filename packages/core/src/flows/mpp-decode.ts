@@ -24,6 +24,8 @@ export interface DecodedChallenge {
   currency?: string;
   recipient?: string;
   rail?: string;
+  payable?: boolean;
+  paymentMethodTypes?: readonly string[];
   instrumentId?: string;
   periodCount?: number;
   periodUnit?: string;
@@ -64,6 +66,12 @@ export function summarizeChallenge(challenge: MppChallenge): DecodedChallenge {
   if (request !== undefined) {
     Object.assign(out, readMppPaymentAmount(challenge.method, request));
     if (typeof request['recipient'] === 'string') out.recipient = request['recipient'];
+    if (challenge.method === 'stripe' && isRecord(request['methodDetails'])) {
+      const types = request['methodDetails']['paymentMethodTypes'];
+      if (Array.isArray(types)) {
+        out.paymentMethodTypes = types.filter((type): type is string => typeof type === 'string');
+      }
+    }
     if (challenge.method === 'inflow') {
       const details = request['methodDetails'];
       if (isRecord(details)) {
@@ -88,10 +96,14 @@ export function summarizeChallenge(challenge: MppChallenge): DecodedChallenge {
   return out;
 }
 
-export function summarizeChallenges(challenges: readonly MppChallenge[]): DecodedChallenge[] {
+export function summarizeChallenges(
+  challenges: readonly MppChallenge[],
+  isPayable?: (challenge: MppChallenge) => boolean,
+): DecodedChallenge[] {
   const options = subscriptionOptionFingerprints(challenges);
   return challenges.map((challenge, index) => {
     const summary = summarizeChallenge(challenge);
+    if (isPayable !== undefined) summary.payable = isPayable(challenge);
     const option = options[index];
     if (option !== undefined) {
       summary.optionId = option.optionId;

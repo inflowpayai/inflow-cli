@@ -344,7 +344,8 @@ describe('buildCombinedFrame', () => {
       },
     };
     const frame = buildCombinedFrame(result);
-    expect(frame['detected']).toEqual(['mpp', 'x402']);
+    expect(frame['detected']).toEqual(['x402', 'mpp']);
+    expect(frame['payment_offers']).toMatchObject([{ protocol: 'mpp' }, { protocol: 'x402' }]);
     expect((frame['mpp'] as unknown[]).length).toBe(1);
     expect((frame['x402'] as unknown[]).length).toBe(1);
     expect(frame['x402_version']).toBe(2);
@@ -378,7 +379,11 @@ describe('buildCombinedFrame', () => {
       status: 402,
       odp: { kind: 'absent' },
       aep: { kind: 'absent', source: 'anonymous_probe' },
-      mpp: { kind: 'none-inflow', methods: ['other'] },
+      mpp: {
+        kind: 'challenges',
+        realm: 'mpp.test',
+        challenges: [{ id: 'stripe', realm: 'mpp.test', method: 'stripe', intent: 'charge', payable: false }],
+      },
       x402: { kind: 'error', code: 'DECODE_FAILED', message: 'bad header' },
     };
     const frame = buildCombinedFrame(result);
@@ -391,8 +396,9 @@ describe('buildCombinedFrame', () => {
     }>;
     const mppWarning = warnings.find((w) => w.protocol === 'mpp' && w.code === 'NO_INFLOW_MATCH');
     expect(mppWarning).toBeDefined();
-    expect(mppWarning?.methods).toEqual(['other']);
-    expect(mppWarning?.message).toContain('other');
+    expect(mppWarning?.methods).toEqual(['stripe']);
+    expect(mppWarning?.message).toContain('stripe');
+    expect(frame['mpp']).toMatchObject([{ method: 'stripe', payable: false }]);
     expect(warnings.some((w) => w.protocol === 'x402' && w.code === 'DECODE_FAILED')).toBe(true);
   });
 
@@ -548,7 +554,7 @@ describe('runCombinedInspectCommand (agent path)', () => {
       }),
     );
     const frame = await runCombinedInspectCommand(ctx());
-    expect(frame?.['detected']).toEqual(['mpp', 'x402']);
+    expect(frame?.['detected']).toEqual(['x402', 'mpp']);
     expect((frame?.['mpp'] as unknown[]).length).toBe(1);
     expect((frame?.['x402'] as unknown[]).length).toBe(1);
   });
@@ -785,7 +791,7 @@ describe('runCombinedInspectCommand (agent path)', () => {
         expect(new Headers(requests[0]?.headers).get('AEP-Authorization')).toBe('Bearer stored-token');
       return;
     }
-    expect(frame?.['detected']).toEqual(['odp', 'aep', 'mpp', 'x402']);
+    expect(frame?.['detected']).toEqual(['odp', 'aep', 'x402', 'mpp']);
     expect(frame?.['aep']).toMatchObject({ required: true, source: 'openapi', openapi: { state: 'required' } });
     expect(requests).toHaveLength(1);
     const headers = new Headers(requests[0]?.headers);

@@ -49,26 +49,28 @@ async function collect(filters: Partial<Parameters<typeof runMppInspectPipeline>
 }
 
 describe('runMppInspectPipeline', () => {
-  it.each([false, true])('reports only payable credential headers (valid alternative=%s)', async (alternative) => {
-    const supported = { ...challenge(), id: 'supported', header: 'Payment-Authorization' };
-    const offers = [{ ...challenge(), header: 'Authorization' }, ...(alternative ? [supported] : [])];
-    server.use(
-      http.get(
-        SELLER,
-        () =>
-          new HttpResponse(null, {
-            status: 402,
-            headers: { 'WWW-Authenticate': offers.map(renderChallengeHeader).join(', ') },
-          }),
-      ),
-    );
-    const events = await collect();
-    expect(events.at(-1)).toMatchObject(
-      alternative
-        ? { type: 'challenges', result: { challenges: [{ id: 'supported' }] } }
-        : { type: 'errored', code: 'NO_INFLOW_MATCH' },
-    );
-  });
+  it.each([false, true])(
+    'marks unsupported credential headers unavailable (valid alternative=%s)',
+    async (alternative) => {
+      const supported = { ...challenge(), id: 'supported', header: 'Payment-Authorization' };
+      const offers = [{ ...challenge(), header: 'Authorization' }, ...(alternative ? [supported] : [])];
+      server.use(
+        http.get(
+          SELLER,
+          () =>
+            new HttpResponse(null, {
+              status: 402,
+              headers: { 'WWW-Authenticate': offers.map(renderChallengeHeader).join(', ') },
+            }),
+        ),
+      );
+      const events = await collect();
+      expect(events.at(-1)).toMatchObject({
+        type: 'challenges',
+        result: { challenges: [{ payable: false }, ...(alternative ? [{ id: 'supported', payable: true }] : [])] },
+      });
+    },
+  );
 
   it.each(['charge', 'subscription'])(
     'combines method and intent constraints without creating a transaction: %s',
@@ -155,6 +157,19 @@ describe('runMppInspectPipeline', () => {
     expect(headers?.['Accept-Payment']).toBe(DEFAULT_ACCEPT_PAYMENT_HEADER);
   });
 
+  it('rejects a blank authentication header as missing a payment challenge', async () => {
+    const [event] = await collect({
+      probe: () =>
+        Promise.resolve({
+          bytes: new Uint8Array(),
+          contentType: undefined,
+          headers: new Headers({ 'WWW-Authenticate': ' ' }),
+          status: 402,
+        }),
+    });
+    expect(event).toMatchObject({ type: 'errored', code: 'INVALID_402' });
+  });
+
   it('keeps an explicitly supplied lower-case Accept-Payment header on probe', async () => {
     let headers: Record<string, string> | undefined;
     const [event] = await collect({
@@ -232,20 +247,28 @@ describe('runMppInspectPipeline', () => {
     expect(event).toEqual({ type: 'errored', code: 'INVALID_402', message: expect.any(String) as string });
   });
 
-  it('errors NO_INFLOW_MATCH when the 402 carries only unsupported method challenges', async () => {
+  it('shows Stripe-only offers as unavailable when the caller filters for Stripe', async () => {
+    const stripe = {
+      ...challenge('stripe'),
+      request: encode({ amount: '100', currency: 'usd', methodDetails: { paymentMethodTypes: ['card', 'link'] } }),
+    };
     server.use(
       http.get(
         SELLER,
         () =>
           new HttpResponse(null, {
             status: 402,
-            headers: { 'WWW-Authenticate': renderChallengeHeader(challenge('other')) },
+            headers: { 'WWW-Authenticate': renderChallengeHeader(stripe) },
           }),
       ),
     );
-    const [event] = await collect();
-    expect(event?.type).toBe('errored');
-    if (event?.type === 'errored') expect(event.code).toBe('NO_INFLOW_MATCH');
+    const [event] = await collect({ paymentMethodFilter: 'stripe' });
+    expect(event).toMatchObject({
+      type: 'challenges',
+      result: {
+        challenges: [{ method: 'stripe', amount: '1.00', payable: false, paymentMethodTypes: ['card', 'link'] }],
+      },
+    });
   });
 
   it('errors INSPECT_FAILED when the probe itself throws (network error)', async () => {

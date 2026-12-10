@@ -313,6 +313,7 @@ export { type AuthStatusProbeInput, type AuthStatusProbeResult, probeAuthStatus 
 export {
   buildMppSection,
   buildX402Section,
+  combinedPaymentOffers,
   type AepSection,
   type CombinedInspectEvent,
   type CombinedInspectNoPayment,
@@ -325,6 +326,7 @@ export {
   runCombinedInspectPipeline,
   type X402Section,
 } from './flows/combined-inspect.js';
+export type { RankedPaymentOffer } from './flows/payment-offer-order.js';
 export { type AcceptsSummary, decodeHeader, type DecodedHeader, summarizeAccepts } from './flows/x402-decode.js';
 export {
   type InspectEvent,

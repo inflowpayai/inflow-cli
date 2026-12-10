@@ -9,6 +9,43 @@ const source = z.union([
   z.object({ sourceType: z.literal('odp'), sourceUrl: z.string(), document: serviceDocumentOutput }),
   z.object({ sourceType: z.literal('openapi'), sourceUrl: z.string(), document: descriptionOutput }),
 ]);
+const mppOffer = z.object({
+  id: z.string(),
+  realm: z.string(),
+  method: z.string(),
+  intent: z.string(),
+  amount: z.string().optional(),
+  currency: z.string().optional(),
+  recipient: z.string().optional(),
+  rail: z.string().optional(),
+  payable: z
+    .boolean()
+    .optional()
+    .describe('Whether the CLI supports this challenge. Account eligibility is checked separately.'),
+  payment_method_types: z
+    .array(z.string())
+    .optional()
+    .describe('Payment method types advertised by the Stripe seller.'),
+  instrument_id: z.string().optional(),
+  expires: z.string().optional(),
+  description: z.string().optional(),
+  digest: z.string().optional(),
+  period_count: z.number().optional(),
+  period_unit: z.string().optional(),
+  subscription_expires: z.string().optional(),
+  external_id: z.string().optional(),
+  option_id: z.string().optional(),
+  option_fingerprint: z.string().optional(),
+});
+const x402Offer = z.object({
+  scheme: z.string(),
+  network: z.string(),
+  amount: z.string(),
+  asset: z.string(),
+  pay_to: z.string(),
+  max_timeout_seconds: z.number(),
+  extra: z.record(z.string(), z.unknown()).optional(),
+});
 const common = z.object({
   url: z.string().describe('Requested resource URL.'),
   method: z.string().describe('Probe method.'),
@@ -69,43 +106,13 @@ export const inspectOutput: z.ZodType<Record<string, unknown> | undefined> = z
     }),
     common.extend({
       outcome: z.literal('inspected'),
-      mpp: z
+      mpp: z.array(mppOffer).describe('Decoded MPP challenges; empty when none are available. Amounts are strings.'),
+      x402: z.array(x402Offer).describe('Decoded x402 payment options; amounts are exact base-unit strings.'),
+      payment_offers: z
         .array(
-          z.object({
-            id: z.string(),
-            realm: z.string(),
-            method: z.string(),
-            intent: z.string(),
-            amount: z.string().optional(),
-            currency: z.string().optional(),
-            recipient: z.string().optional(),
-            rail: z.string().optional(),
-            instrument_id: z.string().optional(),
-            expires: z.string().optional(),
-            description: z.string().optional(),
-            digest: z.string().optional(),
-            period_count: z.number().optional(),
-            period_unit: z.string().optional(),
-            subscription_expires: z.string().optional(),
-            external_id: z.string().optional(),
-            option_id: z.string().optional(),
-            option_fingerprint: z.string().optional(),
-          }),
+          z.union([mppOffer.extend({ protocol: z.literal('mpp') }), x402Offer.extend({ protocol: z.literal('x402') })]),
         )
-        .describe('Decoded MPP challenges; empty when none are available. Amounts are strings.'),
-      x402: z
-        .array(
-          z.object({
-            scheme: z.string(),
-            network: z.string(),
-            amount: z.string(),
-            asset: z.string(),
-            pay_to: z.string(),
-            max_timeout_seconds: z.number(),
-            extra: z.record(z.string(), z.unknown()).optional(),
-          }),
-        )
-        .describe('Decoded x402 payment options; amounts are exact base-unit strings.'),
+        .describe('Payment offers in default priority order across protocols. Unavailable offers remain visible.'),
       x402_resource: z.string().optional().describe('x402 protected resource URL.'),
       x402_version: z.number().optional().describe('x402 protocol version.'),
       x402_extensions: z.record(z.string(), z.unknown()).optional().describe('Provider x402 extensions.'),

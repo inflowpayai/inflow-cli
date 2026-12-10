@@ -1602,7 +1602,7 @@ describe('cli smoke', () => {
         {
           name: 'mixed',
           offers: [gateway, permit2, upto, exact, solana, balance],
-          retained: [exact, solana, balance],
+          retained: [balance, exact, solana],
           mpp: false,
           warning: undefined,
         },
@@ -1667,7 +1667,7 @@ describe('cli smoke', () => {
             }
             if (command.length === 1) {
               expect(frame).toMatchObject({
-                detected: [...(mpp ? ['mpp'] : []), ...(retained.length === 0 ? [] : ['x402'])],
+                detected: [...(retained.length === 0 ? [] : ['x402']), ...(mpp ? ['mpp'] : [])],
               });
             }
             const decoded = await run(['x402', 'decode', header, '--format', 'json']);
@@ -1678,6 +1678,44 @@ describe('cli smoke', () => {
         );
       });
     }
+
+    it.skipIf(process.platform === 'linux' && packagedExecutable === undefined)(
+      'shows returned Stripe offers in both inspect commands without advertising Stripe in the request',
+      async () => {
+        const acceptPayment: (string | undefined)[] = [];
+        const stripe = renderChallengeHeader({
+          id: 'stripe-charge',
+          realm: 'test',
+          method: 'stripe',
+          intent: 'charge',
+          request: encode({ amount: '100', currency: 'usd', methodDetails: { paymentMethodTypes: ['card', 'link'] } }),
+        });
+        await withSeller(
+          (req, res) => {
+            if (req.url !== '/paywalled') {
+              res.writeHead(404).end();
+              return;
+            }
+            acceptPayment.push(req.headers['accept-payment']?.toString());
+            res.writeHead(402, { 'WWW-Authenticate': stripe }).end();
+          },
+          async (url) => {
+            const expected = { method: 'stripe', payable: false, payment_method_types: ['card', 'link'] };
+            for (const command of [['inspect'], ['mpp', 'inspect']]) {
+              const result = await run([...command, url, '--format', 'json']);
+              expect(result.exitCode, `${result.stdout}\n${result.stderr}`).toBe(0);
+              const frame = parseAgentJson(result.stdout);
+              expect(frame).toMatchObject(
+                command.length === 1
+                  ? { mpp: [expected], payment_offers: [{ protocol: 'mpp', ...expected }] }
+                  : { challenges: [expected] },
+              );
+            }
+          },
+        );
+        expect(acceptPayment).toEqual(Array(2).fill('inflow/charge, inflow/subscription, tempo/charge, card/charge'));
+      },
+    );
 
     it.each([
       { name: 'Permit2-only', offers: [permit2, upto], scheme: undefined, selected: undefined },

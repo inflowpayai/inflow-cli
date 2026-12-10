@@ -31,12 +31,15 @@ export function supportsMppCredentialHeader(header: unknown): boolean {
 }
 
 export function filterPayableChallenges(challenges: readonly MppChallenge[]): MppChallenge[] {
-  return challenges.filter(
-    (challenge) =>
-      supportsMppCredentialHeader(challenge.header) &&
-      (challenge.method === METHOD_INFLOW ||
-        challenge.method === METHOD_TEMPO ||
-        (challenge.method === 'card' && challenge.intent === INTENT_CHARGE)),
+  return challenges.filter(isPayableChallenge);
+}
+
+export function isPayableChallenge(challenge: MppChallenge): boolean {
+  return (
+    supportsMppCredentialHeader(challenge.header) &&
+    SUPPORTED_ACCEPT_PAYMENT_CAPABILITIES.some(
+      ({ method, intent }) => challenge.method === method && challenge.intent === intent,
+    )
   );
 }
 
