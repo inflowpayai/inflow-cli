@@ -559,6 +559,35 @@ describe('runCombinedInspectCommand (agent path)', () => {
     expect((frame?.['x402'] as unknown[]).length).toBe(1);
   });
 
+  it.each([
+    ['profile_live_example', ['card', 'link'], true],
+    ['profile_live_example', ['link'], false],
+    ['profile_test_example', ['card'], true],
+    ['invalid', ['card'], false],
+  ] as const)(
+    'reports Stripe support for profile %s with funding %j',
+    async (networkId, paymentMethodTypes, payable) => {
+      const offer = renderChallengeHeader({
+        id: 'stripe',
+        realm: 'seller.test',
+        method: 'stripe',
+        intent: 'charge',
+        request: encode({ amount: '100', currency: 'usd', methodDetails: { networkId, paymentMethodTypes } }),
+      });
+      const fetch = vi
+        .spyOn(globalThis, 'fetch')
+        .mockResolvedValueOnce(new Response(null, { status: 402, headers: { 'WWW-Authenticate': offer } }));
+      const frame = await runCombinedInspectCommand(ctx());
+      expect(frame).toMatchObject({
+        detected: payable ? ['mpp'] : [],
+        mpp: [{ method: 'stripe', payable }],
+        payment_offers: [{ protocol: 'mpp', method: 'stripe', payable }],
+      });
+      expect(JSON.stringify(frame?.['warnings'] ?? [])).toContain(payable ? '[]' : 'NO_INFLOW_MATCH');
+      expect(new Headers(fetch.mock.calls[0]?.[1]?.headers).get('accept-payment')).not.toContain('stripe');
+    },
+  );
+
   it('signs the primary combined-inspection request', async () => {
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('ok', { status: 200 }));
     const has = vi.fn().mockResolvedValue(true);

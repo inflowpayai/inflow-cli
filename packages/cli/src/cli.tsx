@@ -477,7 +477,7 @@ async function main(): Promise<void> {
     ),
   );
   cli.command(createX402Cli(inflow, authStorage, resolvedApiBaseUrl));
-  cli.command(createMppCli(inflow, authStorage, resolvedApiBaseUrl));
+  cli.command(createMppCli(inflow, authStorage, resolvedApiBaseUrl, environment));
   cli.command(createAepCli(inflow, authStorage));
   let odp = inflow.odp;
   if (shouldConfigureOdpServiceTransport(process.argv) || process.argv.includes('--mcp')) {

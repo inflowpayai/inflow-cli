@@ -247,7 +247,7 @@ describe('runMppInspectPipeline', () => {
     expect(event).toEqual({ type: 'errored', code: 'INVALID_402', message: expect.any(String) as string });
   });
 
-  it('shows Stripe-only offers as unavailable when the caller filters for Stripe', async () => {
+  it.each([false, true])('labels Stripe using additional inspection support when supplied (%s)', async (payable) => {
     const stripe = {
       ...challenge('stripe'),
       request: encode({ amount: '100', currency: 'usd', methodDetails: { paymentMethodTypes: ['card', 'link'] } }),
@@ -262,11 +262,14 @@ describe('runMppInspectPipeline', () => {
           }),
       ),
     );
-    const [event] = await collect({ paymentMethodFilter: 'stripe' });
+    const [event] = await collect({
+      paymentMethodFilter: 'stripe',
+      ...(payable ? { supportsAdditionalChallenge: ({ method }) => method === 'stripe' } : {}),
+    });
     expect(event).toMatchObject({
       type: 'challenges',
       result: {
-        challenges: [{ method: 'stripe', amount: '1.00', payable: false, paymentMethodTypes: ['card', 'link'] }],
+        challenges: [{ method: 'stripe', amount: '1.00', payable, paymentMethodTypes: ['card', 'link'] }],
       },
     });
   });

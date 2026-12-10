@@ -5,6 +5,34 @@ import { describe, expect, it } from 'vitest';
 import { MppChallengePresentation } from '../../../../src/commands/mpp/challenge-presentation.js';
 
 describe('MppChallengePresentation', () => {
+  it('hides Seller accepts when payment types are omitted or empty', () => {
+    const view = render(
+      <MppChallengePresentation
+        challenges={[
+          { id: 'omitted', realm: 'seller.test', method: 'inflow', intent: 'charge' },
+          { id: 'empty', realm: 'seller.test', method: 'stripe', intent: 'charge', paymentMethodTypes: [] },
+        ]}
+      />,
+    );
+    expect(view.lastFrame()).not.toContain('Seller accepts');
+    view.unmount();
+  });
+
+  it('shows CLI support when at least one advertised offer is unavailable', () => {
+    const view = render(
+      <MppChallengePresentation
+        challenges={[
+          { id: 'supported', realm: 'seller.test', method: 'inflow', intent: 'charge', payable: true },
+          { id: 'unsupported', realm: 'seller.test', method: 'other', intent: 'charge', payable: false },
+        ]}
+      />,
+    );
+    expect(view.lastFrame()).toContain('CLI support');
+    expect(view.lastFrame()).toMatch(/inflow[^\n]+Supported/);
+    expect(view.lastFrame()).toMatch(/other[^\n]+Unavailable/);
+    view.unmount();
+  });
+
   it('does not invent missing subscription terms and distinguishes multi-period billing', () => {
     const view = render(
       <MppChallengePresentation

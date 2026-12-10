@@ -79,8 +79,14 @@ export function parseMppHeaderFromProbe(probe: SellerProbeResult): MppHeaderPars
   }
 }
 
-export function inspectMppChallenges(challenges: readonly MppChallenge[]): DecodedChallenge[] {
-  return summarizeChallenges(orderMppCharges(challenges), isPayableChallenge);
+export function inspectMppChallenges(
+  challenges: readonly MppChallenge[],
+  supportsAdditionalChallenge?: (challenge: MppChallenge) => boolean,
+): DecodedChallenge[] {
+  return summarizeChallenges(
+    orderMppCharges(challenges),
+    (challenge) => isPayableChallenge(challenge) || supportsAdditionalChallenge?.(challenge) === true,
+  );
 }
 
 export function reduceMppInspect(state: MppInspectPhase, event: MppInspectEvent): MppInspectPhase {
@@ -99,6 +105,8 @@ export function reduceMppInspect(state: MppInspectPhase, event: MppInspectEvent)
 }
 
 export interface MppInspectPipelineDeps {
+  /** Additional payment support supplied by the caller, for inspection only. */
+  supportsAdditionalChallenge?: (challenge: MppChallenge) => boolean;
   probeOptions: SellerProbeOptions;
   url: string;
   probe?: (url: string, options: SellerProbeOptions) => Promise<SellerProbeResult>;
@@ -197,7 +205,7 @@ export async function runMppInspectPipeline(
       url: deps.url,
       method: probeOptions.method,
       realm,
-      challenges: inspectMppChallenges(filtered),
+      challenges: inspectMppChallenges(filtered, deps.supportsAdditionalChallenge),
     },
   });
 }

@@ -20,7 +20,12 @@ function flattenKinds(response: MppSupportedResponse): SupportedRow[] {
   for (const kind of response.kinds) {
     for (const intent of kind.intents) {
       if (intent.rails.length === 0) {
-        rows.push({ method: kind.method, intent: intent.intent, rail: '—', currencies: '—' });
+        rows.push({
+          method: kind.method === 'stripe' ? 'stripe (Link, explicit)' : kind.method,
+          intent: intent.intent,
+          rail: '—',
+          currencies: '—',
+        });
       }
       for (const rail of intent.rails) {
         rows.push({

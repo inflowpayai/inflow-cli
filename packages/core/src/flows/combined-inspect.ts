@@ -4,7 +4,7 @@ import type { ServiceInspection } from '@offering-protocol/agent';
 import { fromFoundationRequirements } from '@inflowpayai/x402-buyer';
 import { sellerProbe, type SellerProbeOptions, type SellerProbeResult } from '@inflowpayai/x402-buyer/probe';
 import type { DecodedChallenge } from './mpp-decode.js';
-import { inspectMppChallenges, parseMppHeaderFromProbe } from './mpp-inspect.js';
+import { inspectMppChallenges, parseMppHeaderFromProbe, type MppInspectPipelineDeps } from './mpp-inspect.js';
 import { resolveAcceptPaymentProbeOptions } from './mpp-shared.js';
 import { orderX402Offers, rankPaymentOffers, type RankedPaymentOffer } from './payment-offer-order.js';
 import { excludeUnsupportedAccepts, isSuccessStatus, UNEXPECTED_PROBE_STATUS_CODE } from './x402-shared.js';
@@ -126,6 +126,8 @@ export function reduceCombinedInspect(state: CombinedInspectPhase, event: Combin
 }
 
 export interface CombinedInspectPipelineDeps {
+  /** Additional MPP payment support supplied by the caller, for inspection only. */
+  supportsAdditionalMppChallenge?: MppInspectPipelineDeps['supportsAdditionalChallenge'];
   inspectOdp?: (serviceUrl: string) => Promise<ServiceInspection>;
   inspectAep?: (serviceUrl: string) => Promise<InspectServiceResult>;
   inspectAepPolicy?: (
@@ -246,13 +248,20 @@ async function buildOpenApiAepSection(deps: CombinedInspectPipelineDeps): Promis
 }
 
 /** Decode and rank the seller's MPP offers. */
-export function buildMppSection(probe: SellerProbeResult): MppSection {
+export function buildMppSection(
+  probe: SellerProbeResult,
+  supportsAdditionalChallenge?: MppInspectPipelineDeps['supportsAdditionalChallenge'],
+): MppSection {
   const authenticate = probe.headers.get('www-authenticate');
   if (authenticate === null || !/(?:^|,)\s*Payment\s+/i.test(authenticate)) return { kind: 'absent' };
   const parse = parseMppHeaderFromProbe(probe);
   if (parse.kind === 'absent') return { kind: 'absent' };
   if (parse.kind === 'error') return { kind: 'error', code: parse.code, message: parse.message };
-  return { kind: 'challenges', realm: parse.realm, challenges: inspectMppChallenges(parse.challenges) };
+  return {
+    kind: 'challenges',
+    realm: parse.realm,
+    challenges: inspectMppChallenges(parse.challenges, supportsAdditionalChallenge),
+  };
 }
 
 export function combinedPaymentOffers(mpp: MppSection, x402: X402Section): RankedPaymentOffer[] {
@@ -301,7 +310,7 @@ export async function runCombinedInspectPipeline(
           status: openApiAep.probe.status,
           odp: await odpPromise,
           aep: openApiAep.section,
-          mpp: buildMppSection(openApiAep.probe),
+          mpp: buildMppSection(openApiAep.probe, deps.supportsAdditionalMppChallenge),
           x402: buildX402Section(openApiAep.probe),
         },
       });
@@ -366,7 +375,7 @@ export async function runCombinedInspectPipeline(
       status: probe.status,
       odp: await odpPromise,
       aep,
-      mpp: buildMppSection(probe),
+      mpp: buildMppSection(probe, deps.supportsAdditionalMppChallenge),
       x402: buildX402Section(probe),
     },
   });
