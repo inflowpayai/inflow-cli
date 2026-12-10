@@ -17,13 +17,18 @@ const CHALLENGE_COLUMNS: ReadonlyArray<TableColumn<DecodedChallenge>> = [
   { header: 'Amount', cell: displayAmount },
   { header: 'Currency', cell: (challenge) => orDash(challenge.currency) },
   { header: 'Rail', cell: (challenge) => (challenge.rail === 'instrument' ? 'Linked card' : orDash(challenge.rail)) },
-  {
-    header: 'CLI support',
-    cell: (challenge) =>
-      challenge.payable === false ? 'Unavailable' : orDash(challenge.payable ? 'Supported' : undefined),
-  },
-  { header: 'Seller accepts', cell: (challenge) => orDash(challenge.paymentMethodTypes?.join(', ')) },
 ];
+
+const CLI_SUPPORT_COLUMN: TableColumn<DecodedChallenge> = {
+  header: 'CLI support',
+  cell: (challenge) =>
+    challenge.payable === false ? 'Unavailable' : orDash(challenge.payable ? 'Supported' : undefined),
+};
+
+const SELLER_ACCEPTS_COLUMN: TableColumn<DecodedChallenge> = {
+  header: 'Seller accepts',
+  cell: (challenge) => orDash(challenge.paymentMethodTypes?.join(', ')),
+};
 
 interface DetailRow {
   field: string;
@@ -71,9 +76,14 @@ function subscriptionRows(challenge: DecodedChallenge): DetailRow[] {
 
 export const MppChallengePresentation: React.FC<{ challenges: readonly DecodedChallenge[] }> = ({ challenges }) => {
   const subscriptions = challenges.filter((challenge) => challenge.intent === 'subscription');
+  const columns = [
+    ...CHALLENGE_COLUMNS,
+    ...(challenges.some(({ payable }) => payable === false) ? [CLI_SUPPORT_COLUMN] : []),
+    ...(challenges.some(({ paymentMethodTypes }) => paymentMethodTypes?.length) ? [SELLER_ACCEPTS_COLUMN] : []),
+  ];
   return (
     <Box flexDirection="column">
-      <Table columns={CHALLENGE_COLUMNS} rows={[...challenges]} />
+      <Table columns={columns} rows={[...challenges]} />
       {subscriptions.map((challenge, index) => (
         <Box key={challenge.id} flexDirection="column" marginTop={1}>
           <Text bold>{`Subscription option ${String(index + 1)}`}</Text>

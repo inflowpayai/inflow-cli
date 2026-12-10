@@ -21,6 +21,7 @@ import { mcpTool } from '../../mcp-metadata.js';
 import { persistedAepPublicDocumentCache } from '../../utils/aep-public-document-cache.js';
 import { storedAepCredentialAuthenticationHeaders } from '../aep/runtime.js';
 import { challengeToFrame } from '../mpp/inspect.js';
+import { supportsLinkCharge } from '../mpp/link-payment.js';
 import { acceptToFrame } from '../x402/inspect.js';
 import { CombinedInspectView, detectedProtocols } from './combined-inspect-view.js';
 import { inspectArgs, inspectOptions, inspectOutput } from './schema.js';
@@ -287,6 +288,7 @@ export async function runCombinedInspectCommand(
     ...(c.options.data !== undefined ? { data: c.options.data } : {}),
   };
   const deps: CombinedInspectPipelineDeps = {
+    supportsAdditionalMppChallenge: (challenge) => supportsLinkCharge(challenge, c.args.url),
     ...(inflow === undefined
       ? {}
       : {

@@ -13,6 +13,115 @@ import {
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { __testing, createMppCli } from '../../../../src/commands/mpp/index.js';
 import { fetchArgs, fetchOptions, payOptions } from '../../../../src/commands/mpp/schema.js';
+import { LinkPayments } from '../../../../src/commands/mpp/link-payment.js';
+
+it('routes explicit Production Stripe payments and Link IDs to the local provider without TAP', async () => {
+  const { inflow, storage } = authed(makeClient());
+  const sign = vi.spyOn(inflow.tap, 'sign');
+  const link = new LinkPayments('production');
+  const id = 'lsrq_test';
+  const pay = vi.spyOn(link, 'pay').mockImplementation(async (url, options, seller) => {
+    await seller.request({ ...options, url });
+    return {
+      provider: 'link',
+      environment: 'production',
+      spend_request_id: id,
+      approval_url: 'https://app.link.com/approve',
+      state: 'pending',
+    };
+  });
+  const request = vi.spyOn(globalThis, 'fetch').mockImplementation(() => Promise.resolve(challenge402()));
+  const status = vi.spyOn(link, 'status').mockResolvedValue({ provider: 'link', spend_request_id: id, state: 'ready' });
+  const fetch = vi.spyOn(link, 'fetch').mockImplementation(async (_id, url, options, seller) => {
+    await seller.request({ ...options, url, additionalAuthenticationHeaders: { Authorization: 'Payment fixture' } });
+    return {
+      provider: 'link',
+      spend_request_id: id,
+      protocol: 'mpp',
+      outcome: 'paid',
+      response_status: 200,
+      receipt: { method: 'stripe', status: 'success' },
+    };
+  });
+  vi.spyOn(link, 'cancel').mockResolvedValue({ provider: 'link', spend_request_id: id, cancelled: true });
+  const cli = createMppCli(inflow, storage, 'https://app', 'production', link);
+  const run = async (...args: string[]) => {
+    const stdout: string[] = [];
+    await cli.serve([...args, '--format', 'json'], { stdout: (chunk) => stdout.push(chunk), exit: vi.fn() });
+    return stdout.join('');
+  };
+  const pending = {
+    provider: 'link',
+    environment: 'production',
+    spend_request_id: id,
+    approval_url: 'https://app.link.com/approve',
+    state: 'pending',
+    _next: {
+      status: { tool: 'mpp_status', input: { transactionId: id } },
+      fetch: { tool: 'mpp_fetch', input: { transactionId: id }, requires_original_request: true },
+      cancel: { tool: 'mpp_cancel', input: { approvalId: id } },
+    },
+  };
+  expect(JSON.parse(await run('pay', SELLER, '--payment-method', 'stripe'))).toEqual([pending]);
+  const withPrivateInputs = await run(
+    'pay',
+    `${SELLER}?key=query-secret`,
+    '--payment-method',
+    'stripe',
+    '--method',
+    'POST',
+    '--data',
+    '{"private":"body-secret"}',
+    '--header',
+    'X-Api-Key: header-secret',
+  );
+  expect(JSON.parse(withPrivateInputs)).toEqual([pending]);
+  expect(withPrivateInputs).not.toMatch(/query-secret|body-secret|header-secret/);
+  expect(await run('status', id, '--interval', '1')).toContain('"ready"');
+  expect(await run('status', id)).toContain('"ready"');
+  expect(await run('status', id, '--credential-file', 'not-written')).toContain('LINK_STATUS_OPTIONS_INVALID');
+  status.mockResolvedValueOnce({ provider: 'link', spend_request_id: id, state: 'pending' });
+  expect(await run('fetch', id, SELLER, '--interval', '1', '--max-attempts', '1')).toContain('POLLING_TIMEOUT');
+  expect(fetch).not.toHaveBeenCalled();
+  status.mockResolvedValueOnce({
+    provider: 'link',
+    spend_request_id: id,
+    state: 'pending',
+    outcome: 'verification-required',
+    message: 'Verify in Link',
+    reason: 'requires_action',
+  });
+  expect(await run('fetch', id, SELLER, '--interval', '1')).toContain('verification-required');
+  expect(fetch).not.toHaveBeenCalled();
+  expect(await run('fetch', id, SELLER, '--interval', '1')).toContain('"paid"');
+  expect(await run('fetch', id, SELLER)).toContain('"paid"');
+  expect(JSON.parse(await run('pay', SELLER, '--payment-method', 'stripe', '--interval', '1'))).toEqual([
+    pending,
+    expect.objectContaining({ outcome: 'paid' }),
+  ]);
+  expect(await run('cancel', id)).toContain('"cancelled": true');
+  for (const state of ['failed', 'expired'] as const) {
+    const frame = { provider: 'link', environment: 'production' as const, spend_request_id: id };
+    const terminal = state === 'failed' ? { ...frame, state, reason: 'denied' } : { ...frame, state };
+    pay.mockResolvedValueOnce(terminal);
+    const frames: unknown = JSON.parse(await run('pay', SELLER, '--payment-method', 'stripe', '--interval', '1'));
+    expect(frames).toEqual([terminal]);
+  }
+  pay.mockRejectedValueOnce(new Error('must not leak'));
+  const failed = await run('pay', SELLER, '--payment-method', 'stripe');
+  expect(failed).toContain('LINK_PAYMENT_FAILED');
+  expect(failed).not.toContain('must not leak');
+  expect(await run('pay', SELLER, '--payment-method', 'stripe', '--intent', 'subscription')).toContain(
+    'LINK_PAY_OPTIONS_INVALID',
+  );
+  const redemption = request.mock.calls.find(
+    ([, init]) => new Headers(init?.headers).get('Authorization') === 'Payment fixture',
+  );
+  expect(redemption?.[1]?.redirect).toBe('manual');
+  expect(redemption?.[0]).toBe(SELLER);
+  expect(sign).not.toHaveBeenCalled();
+  vi.restoreAllMocks();
+});
 
 const {
   runPayCommand,
@@ -457,7 +566,7 @@ describe('mpp agent runners', () => {
     const fetch = vi
       .spyOn(globalThis, 'fetch')
       .mockImplementation(() => Promise.resolve(new Response('public content')));
-    const cli = createMppCli(inflow, storage, 'https://app');
+    const cli = createMppCli(inflow, storage, 'https://app', 'sandbox');
     const execute = async (args: string[]) => {
       const chunks: string[] = [];
       const exit = vi.fn();
@@ -471,7 +580,7 @@ describe('mpp agent runners', () => {
       expect(exit, output).not.toHaveBeenCalled();
       return output;
     };
-    expect(await execute(['supported'])).toContain('"kinds": []');
+    expect(await execute(['supported'])).toContain('"method": "stripe"');
     expect(await execute(['decode', renderChallengeHeader(challenge())])).toContain('chal-inflow-charge');
     expect(await execute(['inspect', SELLER])).toContain('no-payment-required');
     expect(await execute(['pay', SELLER])).toContain('no-payment-required');
@@ -562,7 +671,12 @@ describe('mpp agent runners', () => {
     const { inflow, storage } = authed(makeClient({ getSupported: vi.fn(() => Promise.resolve(supported)) }));
     const ctx = { agent: true, formatExplicit: true, error: vi.fn() };
     const out = await runSupportedCommand(ctx as never, inflow, storage);
-    expect(out).toEqual(supported);
+    expect(out).toEqual({
+      kinds: [
+        ...supported.kinds,
+        { method: 'stripe', intents: [{ intent: 'charge', rails: [] }], provider: 'link', selection: 'explicit' },
+      ],
+    });
   });
 
   it('runSupportedCommand maps server 401 responses to NOT_AUTHENTICATED', async () => {
@@ -1023,6 +1137,28 @@ describe('mpp agent runners', () => {
     expect(out['outcome']).toBe('challenges');
   });
 
+  it('marks a supported Stripe Link offer payable in MPP inspect without advertising it in Accept-Payment', async () => {
+    const header = renderChallengeHeader({
+      ...challenge('stripe'),
+      realm: 'seller.test',
+      request: encode({
+        amount: '100',
+        currency: 'usd',
+        methodDetails: { networkId: 'profile_test_example', paymentMethodTypes: ['card'] },
+      }),
+    });
+    const fetch = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(() =>
+        Promise.resolve(new Response(null, { status: 402, headers: { 'WWW-Authenticate': header } })),
+      );
+    const ctx = agentCtx({ url: SELLER }, { method: 'GET', header: [] as string[] });
+    expect(await runInspectCommand(ctx)).toMatchObject({
+      challenges: [{ method: 'stripe', payable: true }],
+    });
+    expect(new Headers(fetch.mock.calls[0]?.[1]?.headers).get('accept-payment')).not.toContain('stripe');
+  });
+
   it('runInspectCommand signs its merchant probe as MPP inspection', async () => {
     const { inflow, storage } = authed(makeClient());
     vi.spyOn(Object.getPrototypeOf(inflow.capabilities) as ICliCapabilitiesResource, 'has').mockResolvedValue(true);
@@ -1199,7 +1335,7 @@ describe('mpp agent runners', () => {
 
   it('createMppCli registers the full MPP command group', () => {
     const { inflow, storage } = authed(makeClient());
-    const cli = createMppCli(inflow, storage, 'https://app');
+    const cli = createMppCli(inflow, storage, 'https://app', 'sandbox');
     expect(cli).toBeDefined();
   });
 });

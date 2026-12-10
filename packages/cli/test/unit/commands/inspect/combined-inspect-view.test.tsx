@@ -5,6 +5,7 @@ import { render } from 'ink-testing-library';
 import React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CombinedInspectView } from '../../../../src/commands/inspect/combined-inspect-view.js';
+import { supportsLinkCharge } from '../../../../src/commands/mpp/link-payment.js';
 
 const URL = 'https://seller.test/api';
 
@@ -64,12 +65,15 @@ function mppHeader(method = 'inflow', subscription = false): string {
       : {
           amount: method === 'stripe' ? '100' : '0.10',
           currency: method === 'stripe' ? 'usd' : 'USDC',
-          methodDetails: method === 'stripe' ? { paymentMethodTypes: ['card', 'link'] } : { rail: 'balance' },
+          methodDetails:
+            method === 'stripe'
+              ? { networkId: 'profile_seller', paymentMethodTypes: ['card', 'link'] }
+              : { rail: 'balance' },
           ...(subscription ? { periodCount: 1, periodUnit: 'month', subscriptionExpires: '2999-12-31T00:00:00Z' } : {}),
         };
   const challenge: MppChallenge = {
     id: `chal-${method}`,
-    realm: 'mpp.test',
+    realm: method === 'stripe' ? 'seller.test' : 'mpp.test',
     method,
     intent: subscription ? 'subscription' : 'charge',
     request: encode(request),
@@ -101,7 +105,11 @@ function renderView() {
     <CombinedInspectView
       url={URL}
       method="GET"
-      deps={{ probeOptions: { method: 'GET', headers: {} }, url: URL }}
+      deps={{
+        probeOptions: { method: 'GET', headers: {} },
+        url: URL,
+        supportsAdditionalMppChallenge: (offer) => supportsLinkCharge(offer, URL),
+      }}
       onComplete={vi.fn()}
     />,
   );
@@ -458,7 +466,7 @@ describe('CombinedInspectView', () => {
     unmount();
   });
 
-  it('shows advertised Stripe challenges as unavailable', async () => {
+  it('shows a supported Stripe-only challenge as payable', async () => {
     vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
       new Response('payment required', { status: 402, headers: { 'WWW-Authenticate': mppHeader('stripe') } }),
     );
@@ -466,9 +474,10 @@ describe('CombinedInspectView', () => {
     await settle();
     const frame = lastFrame() ?? '';
     expect(frame).not.toContain('detected:');
-    expect(frame).toContain('stripe');
-    expect(frame).toContain('Unavailable');
-    expect(frame).toContain('card, link');
+    expect(frame).toMatch(/stripe\s+charge[^\n]+card, link/);
+    expect(frame).toContain('Seller accepts');
+    expect(frame).not.toContain('CLI support');
+    expect(frame).not.toContain('Link CLI');
     unmount();
   });
 
@@ -482,7 +491,8 @@ describe('CombinedInspectView', () => {
     const { lastFrame, unmount } = renderView();
     await settle();
     const frame = lastFrame() ?? '';
-    expect(frame).toMatch(/── x402 ──[\s\S]+── MPP ──[\s\S]+stripe\s+charge[^\n]+Unavailable\s+card, link/);
+    expect(frame).toMatch(/── x402 ──[\s\S]+── MPP ──[\s\S]+stripe\s+charge[^\n]+card, link/);
+    expect(frame).not.toContain('CLI support');
     unmount();
   });
 

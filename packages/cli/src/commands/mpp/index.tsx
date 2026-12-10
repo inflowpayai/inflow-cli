@@ -5,6 +5,7 @@ import {
   type AuthStorage,
   type DecodedChallenge,
   type Inflow,
+  type InflowEnvironment,
   type MppFetchEvent,
   type MppFetchRejected,
   type MppFetchSuccess,
@@ -15,6 +16,7 @@ import {
   type MppPayResultSuccess,
   createTapFetch,
   parseHeaderFlags,
+  pollAsync,
   runMppStatus,
   sanitizeDeep,
   type SellerProbeOptions,
@@ -28,7 +30,8 @@ import {
 } from '@inflowpayai/mpp';
 import { Cli } from 'incur';
 import type React from 'react';
-import { useMemo } from 'react';
+import { useEffect, useMemo } from 'react';
+import { Text, useApp } from 'ink';
 import { assertSessionGuard } from '../../utils/assert-session.js';
 import { authenticatedApiError } from '../../utils/api-error.js';
 import { mcpTool } from '../../mcp-metadata.js';
@@ -36,6 +39,7 @@ import { buildPaymentFetchContinuation } from '../../utils/payment-fetch-command
 import { renderInkUntilExit } from '../../utils/render-ink-until-exit.js';
 import {
   type AepApprovalDisplay,
+  createAepAwareSellerTransport,
   createAepAwareInspectProbe,
   createTapAepAwareSellerTransport,
 } from '../aep/runtime.js';
@@ -74,6 +78,8 @@ import {
 } from './schema.js';
 import { MppStatusView } from './status.js';
 import { SupportedView } from './supported.js';
+import { LinkCliError } from './link-cli.js';
+import { LinkPayments, supportsLinkCharge } from './link-payment.js';
 
 type MppStorage = AuthStorage;
 
@@ -246,6 +252,75 @@ function createSellerTransport(
     timeout: c.options.timeout,
     ...(c.options.interval > 0 ? { interval: c.options.interval } : {}),
   });
+}
+
+function linkTransport(c: PayContext | FetchCommandContext, inflow: Inflow, authStorage: AuthStorage) {
+  // Link payments have no InFlow transaction to attribute to TAP.
+  return createAepAwareSellerTransport({
+    authStorage,
+    context: c,
+    inflow,
+    timeout: c.options.timeout,
+    maxRedirects: 0,
+    fetch: (input, init) => globalThis.fetch(input, { ...init, redirect: 'manual' }),
+  });
+}
+
+function LinkResultView({ result }: { result: object }) {
+  const { exit } = useApp();
+  useEffect(() => exit(), [exit]);
+  return <Text>{JSON.stringify(result, null, 2)}</Text>;
+}
+
+async function* linkFrames(
+  c: { agent: boolean; formatExplicit: boolean; error(err: ErrorOptions): never },
+  frames: AsyncIterable<object>,
+) {
+  try {
+    for await (const frame of frames) {
+      const result = sanitizeDeep(frame);
+      if (c.agent || c.formatExplicit) yield result;
+      else await renderInkUntilExit(<LinkResultView result={result} />);
+    }
+  } catch (error) {
+    if (error instanceof LinkCliError) {
+      return c.error({
+        code: error.code,
+        message: error.message,
+        ...(error.code === 'POLLING_TIMEOUT' ? { retryable: true } : {}),
+      });
+    }
+    return c.error({
+      code: 'LINK_PAYMENT_FAILED',
+      message: 'The Link payment did not complete. Check the existing request before retrying.',
+    });
+  }
+}
+
+async function* continueLink(
+  link: LinkPayments,
+  id: string,
+  options: { interval: number; maxAttempts: number; timeout: number },
+  fetch?: () => Promise<object>,
+) {
+  for await (const tick of pollAsync({
+    ...options,
+    fn: () => link.status(id),
+    isTerminal: (frame) => frame.state !== 'pending' || 'outcome' in frame,
+    isEqual: (previous, current) => previous.state === current.state,
+  })) {
+    if (tick.value.state === 'ready' && fetch !== undefined) {
+      yield await fetch();
+      return;
+    }
+    yield tick.value;
+    if (tick.reason !== undefined) {
+      throw new LinkCliError(
+        'POLLING_TIMEOUT',
+        `Link approval is still pending. Resume spend request ${id}; do not start another payment.`,
+      );
+    }
+  }
 }
 
 interface PayViewWithAuthenticationProps {
@@ -827,12 +902,22 @@ async function runSupportedCommand(
 ): Promise<MppSupportedResponse | undefined> {
   assertSessionGuard(c, authStorage, inflow);
 
+  const load = async () => {
+    const response = await inflow.mpp.supported();
+    return {
+      ...response,
+      kinds: [
+        ...response.kinds.filter(({ method }) => method !== 'stripe'),
+        { method: 'stripe', intents: [{ intent: 'charge', rails: [] }], provider: 'link', selection: 'explicit' },
+      ],
+    };
+  };
   if (!c.agent && !c.formatExplicit) {
-    await renderInkUntilExit(<SupportedView load={() => inflow.mpp.supported()} onComplete={() => undefined} />);
+    await renderInkUntilExit(<SupportedView load={load} onComplete={() => undefined} />);
     return undefined;
   }
   try {
-    const response = await inflow.mpp.supported();
+    const response = await load();
     return sanitizeDeep(response);
   } catch (error) {
     const mapped = authenticatedApiError(error);
@@ -855,6 +940,7 @@ async function runInspectCommand(
 
   const deps: MppInspectPipelineDeps = {
     probeOptions,
+    supportsAdditionalChallenge: (challenge) => supportsLinkCharge(challenge, c.args.url),
     ...(inflow === undefined || authStorage === undefined
       ? {}
       : {
@@ -937,7 +1023,13 @@ async function runInspectCommand(
   return sanitizeDeep(buildInspectNoPaymentFrame(payload as Parameters<typeof buildInspectNoPaymentFrame>[0]));
 }
 
-export function createMppCli(inflow: Inflow, authStorage: MppStorage, apiBaseUrl: string) {
+export function createMppCli(
+  inflow: Inflow,
+  authStorage: MppStorage,
+  apiBaseUrl: string,
+  environment: InflowEnvironment,
+  link = new LinkPayments(environment),
+) {
   const cli = Cli.create('mpp', {
     description: 'Machine Payments Protocol payment commands',
   });
@@ -949,6 +1041,56 @@ export function createMppCli(inflow: Inflow, authStorage: MppStorage, apiBaseUrl
     options: payOptions,
     outputPolicy: 'agent-only' as const,
     async *run(c) {
+      if (c.options.paymentMethod === 'stripe') {
+        assertSessionGuard(c, authStorage, inflow);
+        const options = c.options;
+        const url = c.args.url;
+        const frames = async function* () {
+          if (
+            c.options.instrumentId !== undefined ||
+            c.options.credentialFile !== undefined ||
+            c.options.currency !== undefined ||
+            c.options.rail !== undefined ||
+            c.options.merchantName !== undefined ||
+            c.options.merchantUrl !== undefined ||
+            c.options.merchantCountry !== undefined ||
+            (c.options.intent !== undefined && c.options.intent !== 'charge')
+          ) {
+            throw new LinkCliError(
+              'LINK_PAY_OPTIONS_INVALID',
+              'Stripe Link requires a one-time charge and does not accept InFlow-specific payment filters or credential output.',
+            );
+          }
+          const request = probeOptionsFrom(c);
+          const transport = linkTransport(c, inflow, authStorage);
+          const result = await link.pay(url, request, transport);
+          yield {
+            ...result,
+            ...(result.state === 'failed' || result.state === 'expired'
+              ? {}
+              : {
+                  _next: {
+                    status: { tool: 'mpp_status', input: { transactionId: result.spend_request_id } },
+                    fetch: {
+                      tool: 'mpp_fetch',
+                      input: { transactionId: result.spend_request_id },
+                      requires_original_request: true,
+                    },
+                    cancel: { tool: 'mpp_cancel', input: { approvalId: result.spend_request_id } },
+                  },
+                }),
+          };
+          if (
+            options.interval > 0 &&
+            (result.state === 'ready' || (result.state === 'pending' && !('outcome' in result)))
+          ) {
+            yield* continueLink(link, result.spend_request_id, options, () =>
+              link.fetch(result.spend_request_id, url, request, transport, options),
+            );
+          }
+        };
+        return yield* linkFrames(c, frames());
+      }
       return yield* runPayCommand(c, inflow, authStorage, apiBaseUrl);
     },
   });
@@ -966,34 +1108,60 @@ export function createMppCli(inflow: Inflow, authStorage: MppStorage, apiBaseUrl
   });
 
   cli.command('status', {
-    description: 'Poll the buyer-side state of an in-flight MPP transaction.',
+    description: 'Check or poll an MPP transaction or Link spend request.',
     mcp: mcpTool('mpp_status'),
     args: statusArgs,
     options: statusOptions,
     outputPolicy: 'agent-only' as const,
     async *run(c) {
+      if (c.args.transactionId.startsWith('lsrq_')) {
+        if (c.options.credentialFile !== undefined) {
+          return c.error({
+            code: 'LINK_STATUS_OPTIONS_INVALID',
+            message: 'Link status never exports credentials.',
+          });
+        }
+        return yield* linkFrames(c, continueLink(link, c.args.transactionId, c.options));
+      }
       return yield* runStatusCommand(c, inflow, authStorage);
     },
   });
 
   cli.command('fetch', {
-    description: 'Complete a ready or pending MPP payment and fetch the seller resource.',
+    description: 'Fetch the seller resource using an MPP transaction or a Link spend request.',
     mcp: mcpTool('mpp_fetch'),
     args: fetchArgs,
     options: fetchOptions,
     outputPolicy: 'agent-only' as const,
     async *run(c) {
+      if (c.args.transactionId.startsWith('lsrq_')) {
+        assertSessionGuard(c, authStorage, inflow);
+        const frames = async function* () {
+          const probe = fetchProbeOptionsFrom(c);
+          const transport = linkTransport(c, inflow, authStorage);
+          const fetch = () => link.fetch(c.args.transactionId, c.args.resourceUrl, probe, transport, c.options);
+          if (c.options.interval <= 0) yield await fetch();
+          else yield* continueLink(link, c.args.transactionId, c.options, fetch);
+        };
+        return yield* linkFrames(c, frames());
+      }
       return yield* runFetchCommand(c, inflow, authStorage);
     },
   });
 
   cli.command('cancel', {
-    description: 'Cancel a pending MPP approval.',
+    description: 'Cancel a pending MPP approval or Link spend request.',
     mcp: mcpTool('mpp_cancel'),
     args: cancelArgs,
     outputPolicy: 'agent-only' as const,
-    async run(c) {
-      return runCancelCommand(c, inflow, authStorage);
+    run(c) {
+      if (!c.args.approvalId.startsWith('lsrq_')) return runCancelCommand(c, inflow, authStorage);
+      return linkFrames(
+        c,
+        (async function* () {
+          yield await link.cancel(c.args.approvalId);
+        })(),
+      );
     },
   });
 
@@ -1008,7 +1176,8 @@ export function createMppCli(inflow: Inflow, authStorage: MppStorage, apiBaseUrl
   });
 
   cli.command('supported', {
-    description: 'List the methods the buyer can pay with - by intent, settlement rail, and currency.',
+    description:
+      'List payment methods by intent, rail, and currency. Stripe is provided through Link and requires explicit selection.',
     mcp: mcpTool('mpp_supported'),
     outputPolicy: 'agent-only' as const,
     async run(c) {

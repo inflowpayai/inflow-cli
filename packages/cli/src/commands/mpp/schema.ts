@@ -92,14 +92,16 @@ export const subscribeOptions = z.object({
 });
 
 export const statusArgs = z.object({
-  transactionId: z.string().describe('The transaction id returned by `mpp pay`.'),
+  transactionId: z.string().describe('The transaction ID or Link spend request ID returned by `mpp pay`.'),
 });
 
 export const fetchArgs = z.object({
   transactionId: z
     .string()
-    .describe('The transaction id returned by `mpp pay` or a pending `mpp subscribe` operation.'),
-  resourceUrl: httpUrlArgument.describe('The MPP-protected resource URL to fetch.'),
+    .describe('The transaction ID from `mpp pay` or pending `mpp subscribe`, or an approved Link spend request ID.'),
+  resourceUrl: httpUrlArgument.describe(
+    'The MPP-protected resource URL. For Link, use the original pay URL, method, body, and headers.',
+  ),
 });
 
 export const fetchOptions = z.object({
@@ -150,7 +152,9 @@ export const statusOptions = z.object({
 });
 
 export const cancelArgs = z.object({
-  approvalId: z.string().describe('The approval id returned by `mpp pay` (on the pending frame).'),
+  approvalId: z
+    .string()
+    .describe('The approval ID or Link spend request ID returned by `mpp pay` on the pending frame.'),
 });
 
 export const decodeArgs = z.object({

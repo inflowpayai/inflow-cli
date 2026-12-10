@@ -6,6 +6,7 @@ import { setupServer } from 'msw/node';
 import React from 'react';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { buildBlockedFrame, buildChallengesFrame, InspectView } from '../../../../src/commands/mpp/inspect.js';
+import { supportsLinkCharge } from '../../../../src/commands/mpp/link-payment.js';
 
 const SELLER = 'https://seller.test/api';
 const server = setupServer();
@@ -102,10 +103,11 @@ describe('InspectView', () => {
                   ...challenge(),
                   id: 'chal-2',
                   method: 'stripe',
+                  realm: 'seller.test',
                   request: encode({
                     amount: '100',
                     currency: 'usd',
-                    methodDetails: { paymentMethodTypes: ['card', 'link'] },
+                    methodDetails: { networkId: 'profile_seller', paymentMethodTypes: ['card', 'link'] },
                   }),
                 }),
               ].join(', '),
@@ -118,7 +120,11 @@ describe('InspectView', () => {
       <InspectView
         url={SELLER}
         method="GET"
-        deps={{ url: SELLER, probeOptions: { method: 'GET', headers: {} } }}
+        deps={{
+          url: SELLER,
+          probeOptions: { method: 'GET', headers: {} },
+          supportsAdditionalChallenge: (offer) => supportsLinkCharge(offer, SELLER),
+        }}
         onComplete={onComplete}
       />,
     );
@@ -126,7 +132,10 @@ describe('InspectView', () => {
       await vi.waitFor(() => expect(onComplete).toHaveBeenCalledOnce());
       expect(view.lastFrame()).toContain('2 challenges');
       expect(view.lastFrame()).toContain('USDC');
-      expect(view.lastFrame()).toContain('Unavailable');
+      expect(view.lastFrame()).toMatch(/stripe\s+charge[^\n]+card, link/);
+      expect(view.lastFrame()).toContain('Seller accepts');
+      expect(view.lastFrame()).not.toContain('CLI support');
+      expect(view.lastFrame()).not.toContain('Link CLI');
       expect(view.lastFrame()).toContain('card, link');
     } finally {
       view.unmount();

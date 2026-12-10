@@ -1059,7 +1059,29 @@ inflow mpp decode '<WWW-Authenticate: Payment value>'       # or a base64url cre
 inflow mpp supported                                        # methods the buyer can pay with: method -> intent -> rail -> currencies
 ```
 
-Differences from `x402`:
+### Stripe Link payments
+
+To pay a seller that advertises a Stripe charge with `card` funding, [set up Link CLI](https://link.com/agents), sign in
+to Link with an eligible card, and sign in to InFlow. Select Stripe with `--payment-method stripe`. Production
+authorizes a real charge. Sandbox uses Link test mode and requires a seller that advertises a Stripe test profile. Start
+and finish the payment in the same InFlow environment.
+
+```sh
+inflow mpp pay <seller_url> --payment-method stripe --format json
+inflow mpp status <spend_request_id> --format json
+inflow mpp fetch <spend_request_id> <seller_url> --format json
+```
+
+Open the returned `approval_url` in Link. When `mpp status` reports `state: "ready"`, run `mpp fetch` with the original
+seller URL, method, body, and headers. The JSON response provides `_next.status`, `_next.fetch`, and `_next.cancel`; the
+fetch entry intentionally omits the original request inputs. Use `inflow mpp cancel <spend_request_id>` to cancel a
+pending request. Status never exports a payment token. Link payments do not generate Trusted Agent Protocol signatures.
+If delivery is uncertain, check the existing request in Link or with the seller before starting another payment. Use
+`--interval 5` on Pay or Fetch to wait for approval inline, and `--format jsonl` to receive the approval URL before an
+inline Pay finishes. A verified seller receipt returns `outcome: "paid"`. `mpp supported` lists Stripe as an explicit
+Link option; it does not check whether your Link account is ready to pay.
+
+### Differences from `x402`
 
 - The seller's challenge pins the settlement rail, so the buyer does not choose a scheme/network/asset the way x402
   does. Instead the buyer narrows _which advertised challenge_ to fulfil (see the flags below), then optionally names a

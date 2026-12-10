@@ -32,6 +32,7 @@ describe('mpp schema', () => {
     expect(payOptions.safeParse({ instrumentId: 'primary' }).success).toBe(false);
   });
   it('applies pay option defaults', () => {
+    expect(payOptions.shape).not.toHaveProperty('linkTest');
     const parsed = payOptions.parse({});
     expect(parsed.method).toBe('GET');
     expect(parsed.interval).toBe(0);

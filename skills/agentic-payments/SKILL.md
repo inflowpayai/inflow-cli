@@ -40,7 +40,7 @@ InFlow runs as a **standalone CLI** or an **MCP server**.
 - `inflow --llms` (or `--llms-full` for parameter detail) - discover all commands. `inflow <command> --schema` for a single command's JSON Schema.
 - `inflow --skill` - print this playbook (no frontmatter) to stdout. Use it to paste into the system-prompt field of an MCP host that doesn't natively load skills: `inflow --skill | pbcopy`.
 - Default output is `toon`. Override with `--format <fmt>`; for programmatic parsing prefer `json` (single document) or `jsonl` (line-delimited).
-- Deferred payments return `_next.tool` and `_next.input` for the InFlow MCP server. For shell use, prefix `_next.command` with `inflow` when supplied. If `requires_original_request_options` is true, restore the original `data` and `header` arguments before calling Fetch; they are deliberately omitted from the response.
+- For ordinary deferred payments, use `_next.tool` and `_next.input` for MCP, or prefix `_next.command` with `inflow` when supplied. If `requires_original_request_options` is true, restore the original `data` and `header` arguments. Stripe Link uses named actions; see [Paying with Stripe Link](#paying-with-stripe-link).
 - `--auth <path>` identifies a legacy plaintext credential file for deletion; it is not a credential backend.
 
 ## Authenticate
@@ -78,7 +78,7 @@ to run `inflow vault unlock` themselves in a terminal, then retry `auth status`.
 ## Which protocol? - start here
 
 Before paying, identify the offers the seller actually returned. Honor the user's chosen offer if the seller advertises
-it and the account can use it. Otherwise, choose the highest-ranked offer the account can use. Do not substitute a
+it and the account can use it. InFlow ranks the offers; use that order as guidance when choosing an offer. Do not substitute a
 different offer for an explicit choice without asking.
 
 An OpenAPI `prepare` or `call` result may provide a `next` array with payment commands, a URL, request options, and
@@ -99,9 +99,9 @@ discovery and return `document-inspected`, not payment terms. Other paths are en
 request and may perform the operation if the endpoint allows it; it is not inherently read-only. Document discovery
 and `decode` do not invoke the operation.
 
-Read `payment_offers` in order; `detected` is a protocol summary, not a preference list. By default, x402 balance
+Use `payment_offers` for the ranked list; `detected` is a protocol summary, not a preference list. x402 balance
 comes before MPP balance, which comes before x402 exact blockchain payments. MPP Tempo, x402 instrument, MPP InFlow
-instrument, Stripe Link, and Visa CARD follow in that order. Skip offers marked `payable: false`, including Stripe.
+instrument, Stripe Link, and Visa CARD follow in that order. For Stripe, see [Paying with Stripe Link](#paying-with-stripe-link).
 Use `mpp subscribe` for a subscription the user wants, not as a substitute for a one-time payment.
 
 If `detected` includes `aep` and also reveals a payment protocol, continue with the matching `mpp pay` or `x402 pay`;
@@ -126,6 +126,24 @@ mandatory when that information is available. Both payment commands obtain a fre
 probing sends a request and can execute an operation; it is not inherently read-only. If the seller requires AEP before
 payment, `pay` authenticates with the Service first, then creates the payment only after the legitimate 402 is available.
 Do not run a separate `aep grant` just to continue payment.
+
+### Paying with Stripe Link
+
+Use this path instead of the ordinary payment steps below. Look for a payable `stripe` charge that accepts `card`.
+Tell the user the quoted amount before requesting approval. If InFlow reports a Link setup error, relay its instructions.
+
+```bash
+inflow mpp pay <url> --payment-method stripe --format json
+```
+
+Show the user the `approval_url`. Use the returned `spend_request_id` with `mpp status`, `mpp fetch`, or `mpp cancel`
+(`_next.status`, `_next.fetch`, and `_next.cancel` for MCP). Use each command's `--schema` for its inputs. After
+approval, Fetch takes the original URL, method, body, and headers. `state: "ready"` means approved; only
+`outcome: "paid"` means paid.
+
+If Link requests verification, relay the instructions and any verification URL. Resume the same request if its state
+is `pending`; stop if it is `failed` or `expired`. A polling timeout does not cancel the request. If submission is
+uncertain, check the existing payment before trying again.
 
 ### Protocol deltas
 
@@ -170,7 +188,7 @@ you already hold (and also accepts a base64url credential / receipt). `supported
 
 For CARD, MPP `inflow` Instrument, or x402 `instrument` offers, skip wallet balance checks and funding instructions.
 Follow [Paying with a linked card](#paying-with-a-linked-card). Check balances only for a candidate funded from an
-InFlow wallet balance. If a default candidate is unusable, evaluate the next ranked candidate before asking the user
+InFlow wallet balance. If a candidate is unusable, consider the other advertised offers before asking the user
 to fund their account. An explicit user choice still requires confirmation before switching offers.
 
 | Condition | Meaning | Action |
@@ -192,8 +210,8 @@ MPP's `--instrument-id` selects a linked card and limits offers to CARD charges 
 - Neither uses an InFlow wallet balance. Omit `--instrument-id` to use the primary card, or provide the user's chosen
   linked-card UUID. Do not switch cards or payment methods after a rejection without asking the user.
 
-Link cards and manage allowances in the dashboard for the authenticated environment: [sandbox](https://sandbox.inflowpay.ai)
-or [production](https://app.inflowpay.ai), under Instruments. Do not collect card details through chat. The CLI does not
+Link cards and manage allowances under Instruments in the [InFlow dashboard](https://app.inflowpay.ai).
+Do not collect card details through chat. The CLI does not
 create allowances. A `supported` result identifies available payment methods, not whether the selected card has a usable
 allowance.
 

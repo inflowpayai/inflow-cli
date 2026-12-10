@@ -458,7 +458,10 @@ describe('runCombinedInspectPipeline', () => {
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('anonymous probe should not run'));
     const authenticatedResponse = new Response('payment required', {
       status: 402,
-      headers: { 'WWW-Authenticate': renderChallengeHeader(mppChallenge()), 'PAYMENT-REQUIRED': x402Header() },
+      headers: {
+        'WWW-Authenticate': [mppChallenge(), mppChallenge('stripe')].map(renderChallengeHeader).join(', '),
+        'PAYMENT-REQUIRED': x402Header(),
+      },
     });
     const authenticatedProbe = vi.fn().mockResolvedValue({
       bytes: new Uint8Array(await authenticatedResponse.arrayBuffer()),
@@ -471,6 +474,7 @@ describe('runCombinedInspectPipeline', () => {
     await runCombinedInspectPipeline(
       {
         authenticatedProbe,
+        supportsAdditionalMppChallenge: ({ method }) => method === 'stripe',
         inspectAep: vi.fn().mockResolvedValue(aepInspect),
         inspectAepPolicy: vi.fn().mockResolvedValue({
           freshness: 'fresh',
@@ -495,7 +499,13 @@ describe('runCombinedInspectPipeline', () => {
     expect(events[0]?.type).toBe('inspected');
     if (events[0]?.type !== 'inspected') return;
     expect(events[0].result.aep.kind).toBe('openapi');
-    expect(events[0].result.mpp.kind).toBe('challenges');
+    expect(events[0].result.mpp).toMatchObject({
+      kind: 'challenges',
+      challenges: [
+        { method: 'inflow', payable: true },
+        { method: 'stripe', payable: true },
+      ],
+    });
     expect(events[0].result.x402.kind).toBe('accepts');
   });
 
