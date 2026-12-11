@@ -126,6 +126,7 @@ export interface MppPayCreated {
 }
 
 export type MppPayPhase =
+  | { kind: 'external-charge'; challenge: MppChallenge }
   | { kind: 'resuming' }
   | { kind: 'verification'; verification: CardVerification }
   | { kind: 'probing' }
@@ -140,6 +141,7 @@ export type MppPayPhase =
 
 export type MppPayEvent =
   | CardVerificationEvent
+  | { type: 'external-charge'; challenge: MppChallenge }
   | { type: 'replaying'; created: MppPayCreated; credential: string }
   | { type: 'decoded'; challenge: DecodedChallenge }
   | { type: 'created'; created: MppPayCreated }
@@ -150,6 +152,8 @@ export type MppPayEvent =
 
 export function reduceMppPay(state: MppPayPhase, event: MppPayEvent): MppPayPhase {
   switch (event.type) {
+    case 'external-charge':
+      return { kind: 'external-charge', challenge: event.challenge };
     case 'verification-completed':
       return { kind: 'resuming' };
     case 'verification-required':
@@ -216,6 +220,11 @@ export interface MppPayPipelineDeps {
   awaitPayment?: boolean;
   onApprovalTimeout?: (approvalId: string) => Promise<string>;
   sellerTransport?: SellerRequestTransport;
+  externalCharge?: {
+    method: string;
+    checkAvailability: () => Promise<{ code: string; message: string } | undefined>;
+    supports: (challenge: MppChallenge) => boolean;
+  };
 }
 
 /**
@@ -313,10 +322,13 @@ export async function runMppPayPipeline(deps: MppPayPipelineDeps, emit: (event: 
       });
       return;
     }
-    const probeOptions = resolveAcceptPaymentProbeOptions(deps.probeOptions, {
-      paymentMethod,
-      intent: deps.instrumentId !== undefined ? 'charge' : deps.intentFilter,
-    });
+    const externalCharge = deps.externalCharge;
+    const unavailable = await externalCharge?.checkAvailability();
+    const probeOptions = resolveAcceptPaymentProbeOptions(
+      deps.probeOptions,
+      { paymentMethod, intent: deps.instrumentId !== undefined ? 'charge' : deps.intentFilter },
+      unavailable === undefined ? externalCharge?.method : undefined,
+    );
     const probe = await sellerRequest(deps.sellerTransport, { url: deps.url, ...probeOptions });
     if (probe.status !== 402) {
       if (!isSuccessStatus(probe.status)) {
@@ -360,12 +372,6 @@ export async function runMppPayPipeline(deps: MppPayPipelineDeps, emit: (event: 
       return;
     }
 
-    const supportedChallenges = filterPayableChallenges(challenges);
-    if (supportedChallenges.length === 0) {
-      emit({ type: 'errored', code: NO_INFLOW_MATCH_CODE, message: NO_INFLOW_MATCH_MESSAGE });
-      return;
-    }
-
     const filters: ChallengeFilters = {
       ...(paymentMethod !== undefined ? { paymentMethod } : {}),
       ...(deps.intentFilter !== undefined ? { intent: deps.intentFilter } : {}),
@@ -373,6 +379,29 @@ export async function runMppPayPipeline(deps: MppPayPipelineDeps, emit: (event: 
       ...(deps.railFilter !== undefined ? { rail: deps.railFilter } : {}),
       ...(deps.instrumentId !== undefined ? { intent: 'charge' } : {}),
     };
+    const supportedChallenges = filterPayableChallenges(challenges);
+    const externalOffers =
+      externalCharge === undefined
+        ? []
+        : challenges.filter(({ method, intent }) => method === externalCharge.method && intent === 'charge');
+    const [externalOffer] = externalOffers;
+    const externalMatch =
+      externalOffers.length === 1 &&
+      externalOffer !== undefined &&
+      filterChallenges([externalOffer], filters).length === 1 &&
+      externalCharge?.supports(externalOffer)
+        ? externalOffer
+        : undefined;
+    if (externalMatch !== undefined && unavailable === undefined) supportedChallenges.push(externalMatch);
+    if (supportedChallenges.length === 0) {
+      emit({
+        type: 'errored',
+        ...(externalMatch !== undefined && unavailable !== undefined
+          ? unavailable
+          : { code: NO_INFLOW_MATCH_CODE, message: NO_INFLOW_MATCH_MESSAGE }),
+      });
+      return;
+    }
     const selected = filterChallenges(supportedChallenges, filters).filter(
       (challenge) =>
         deps.instrumentId === undefined ||
@@ -382,8 +411,9 @@ export async function runMppPayPipeline(deps: MppPayPipelineDeps, emit: (event: 
     if (hasAnyChallengeFilter(filters) && selected.length === 0) {
       emit({
         type: 'errored',
-        code: NO_FILTERED_MATCH_CODE,
-        message: buildNoFilteredMatchMessage(supportedChallenges, filters),
+        ...(externalMatch !== undefined && unavailable !== undefined
+          ? unavailable
+          : { code: NO_FILTERED_MATCH_CODE, message: buildNoFilteredMatchMessage(supportedChallenges, filters) }),
       });
       return;
     }
@@ -426,6 +456,10 @@ export async function runMppPayPipeline(deps: MppPayPipelineDeps, emit: (event: 
     }
 
     let challenge = resolvedChallenges[0] as MppChallenge;
+    if (externalMatch !== undefined && challenge === externalMatch) {
+      emit({ type: 'external-charge', challenge });
+      return;
+    }
 
     let options: InflowPaymentOptions | CardPaymentOptions =
       deps.instrumentId !== undefined ? { instrumentId: deps.instrumentId } : {};

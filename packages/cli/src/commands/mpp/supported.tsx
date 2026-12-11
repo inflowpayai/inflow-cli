@@ -21,7 +21,7 @@ function flattenKinds(response: MppSupportedResponse): SupportedRow[] {
     for (const intent of kind.intents) {
       if (intent.rails.length === 0) {
         rows.push({
-          method: kind.method === 'stripe' ? 'stripe (Link, explicit)' : kind.method,
+          method: kind.method === 'stripe' ? 'stripe (Link)' : kind.method,
           intent: intent.intent,
           rail: '—',
           currencies: '—',

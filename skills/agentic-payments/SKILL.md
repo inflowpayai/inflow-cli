@@ -127,6 +127,9 @@ probing sends a request and can execute an operation; it is not inherently read-
 payment, `pay` authenticates with the Service first, then creates the payment only after the legitimate 402 is available.
 Do not run a separate `aep grant` just to continue payment.
 
+If `mpp pay` returns `provider: "link"`, follow [Paying with Stripe Link](#paying-with-stripe-link) using the returned
+`spend_request_id`.
+
 ### Paying with Stripe Link
 
 Use this path instead of the ordinary payment steps below. Look for a payable `stripe` charge that accepts `card`.

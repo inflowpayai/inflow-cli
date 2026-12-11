@@ -14,6 +14,182 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { __testing, createMppCli } from '../../../../src/commands/mpp/index.js';
 import { fetchArgs, fetchOptions, payOptions } from '../../../../src/commands/mpp/schema.js';
 import { LinkPayments } from '../../../../src/commands/mpp/link-payment.js';
+import { LinkCli, LinkCliError } from '../../../../src/commands/mpp/link-cli.js';
+
+describe('default MPP Stripe selection', () => {
+  const stripe: MppChallenge = {
+    id: 'stripe',
+    realm: 'https://seller.test/internal/api',
+    method: 'stripe',
+    intent: 'charge',
+    request: encode({
+      amount: '100',
+      currency: 'usd',
+      methodDetails: { networkId: 'profile_live', paymentMethodTypes: ['card'] },
+    }),
+  };
+  const instrument: MppChallenge = {
+    ...challenge(),
+    id: 'instrument',
+    request: encode({ amount: '1.00', currency: 'USD' }),
+  };
+  const card = challenge('card');
+
+  it('skips Stripe with a caller-supplied payment header and considers the next ranked offer', async () => {
+    const { inflow, storage } = authed(makeClient());
+    const child = new LinkCli();
+    vi.spyOn(child, 'check').mockResolvedValue(undefined);
+    vi.spyOn(child, 'cardId').mockResolvedValue('pm_test');
+    const create = vi.spyOn(child, 'createRequest');
+    const approval = vi.spyOn(child, 'requestApproval');
+    const request = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(null, {
+        status: 402,
+        headers: { 'WWW-Authenticate': [stripe, card].map(renderChallengeHeader).join(', ') },
+      }),
+    );
+    const ctx = agentCtxReturningError(
+      { url: SELLER },
+      payOptions.parse({ header: ['authorization: Bearer original'] }),
+    );
+    await drain(runPayCommand(ctx, inflow, storage, 'https://api.test', new LinkPayments('production', child)));
+    expect(ctx.error).toHaveBeenCalledWith(expect.objectContaining({ code: 'INVALID_CARD_CHALLENGE' }));
+    expect(request).toHaveBeenCalledOnce();
+    expect(create).not.toHaveBeenCalled();
+    expect(approval).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { offers: [card, stripe], selected: 'link', unavailable: undefined, override: undefined },
+    { offers: [card, stripe, instrument], selected: 'instrument', unavailable: undefined, override: undefined },
+    { offers: [stripe, instrument], selected: 'instrument', unavailable: 'LINK_CLI_UNAVAILABLE', override: undefined },
+    { offers: [stripe], selected: undefined, unavailable: 'LINK_CLI_SIGN_IN_REQUIRED', override: undefined },
+    { offers: [stripe, instrument], selected: 'instrument', unavailable: undefined, override: 'inflow' },
+    { offers: [stripe], selected: undefined, unavailable: 'unexpected', override: undefined },
+  ])(
+    'selects $selected with Link error $unavailable and method override $override',
+    async ({ offers, selected, unavailable, override }) => {
+      const directory = await mkdtemp(join(tmpdir(), 'inflow-default-link-'));
+      try {
+        const pending = { state: 'pending' as const, transactionId: 'tx-instrument' };
+        const createTransaction = vi.fn().mockResolvedValue(pending);
+        const { inflow, storage } = authed(makeClient({ createTransaction }));
+        const child = new LinkCli();
+        const check = vi.spyOn(child, 'check').mockResolvedValue(undefined);
+        if (unavailable === 'unexpected') check.mockRejectedValue(new Error('Readiness failed.'));
+        else if (unavailable !== undefined)
+          check.mockRejectedValue(new LinkCliError(unavailable, 'Set up Link and retry.'));
+        vi.spyOn(child, 'cardId').mockResolvedValue('pm_test');
+        const create = vi.spyOn(child, 'createRequest').mockResolvedValue({
+          id: 'lsrq_test',
+          status: 'created',
+          network_id: 'profile_live',
+          currency: 'usd',
+          amount: 100,
+          credential_type: 'shared_payment_token',
+        });
+        vi.spyOn(child, 'requestApproval').mockResolvedValue('https://app.link.com/approve');
+        const request = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+          new Response(null, {
+            status: 402,
+            headers: { 'WWW-Authenticate': offers.map(renderChallengeHeader).join(', ') },
+          }),
+        );
+        const link = new LinkPayments('production', child, directory);
+        const ctx = agentCtxReturningError({ url: SELLER }, payOptions.parse({ paymentMethod: override }));
+        const frames = await drain(runPayCommand(ctx, inflow, storage, 'https://api.test', link));
+
+        if (unavailable === 'unexpected') {
+          expect(request).not.toHaveBeenCalled();
+        } else {
+          expect(request).toHaveBeenCalledTimes(1);
+          const accept = new Headers(request.mock.calls[0]?.[1]?.headers).get('Accept-Payment');
+          expect(accept?.includes('stripe/charge')).toBe(unavailable === undefined && override === undefined);
+        }
+        expect(check).toHaveBeenCalledTimes(override === undefined ? 1 : 0);
+        if (selected === 'link') {
+          expect(create).toHaveBeenCalledWith(expect.objectContaining({ paymentMethodId: 'pm_test', amount: 100 }));
+          expect(createTransaction).not.toHaveBeenCalled();
+          expect(frames).toEqual([expect.objectContaining({ spend_request_id: 'lsrq_test', state: 'pending' })]);
+        } else {
+          expect(create).not.toHaveBeenCalled();
+          if (selected === 'instrument') {
+            expect(createTransaction).toHaveBeenCalledWith(expect.objectContaining({ challenge: instrument }));
+          } else {
+            expect(createTransaction).not.toHaveBeenCalled();
+            expect(ctx.error).toHaveBeenCalledWith(
+              expect.objectContaining({
+                code: unavailable === 'unexpected' ? 'PAYMENT_FAILED' : unavailable,
+              }),
+            );
+          }
+        }
+      } finally {
+        await rm(directory, { recursive: true, force: true });
+        vi.restoreAllMocks();
+      }
+    },
+  );
+
+  it('signs the first request with TAP and completes Link without signing its later requests', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'inflow-default-link-tap-'));
+    try {
+      const { inflow, storage } = authed(makeClient());
+      vi.spyOn(Object.getPrototypeOf(inflow.capabilities) as ICliCapabilitiesResource, 'has').mockResolvedValue(true);
+      const sign = vi.spyOn(inflow.tap, 'sign').mockResolvedValue({
+        created: 1,
+        expires: 2,
+        keyid: 'key',
+        nonce: 'nonce',
+        signature: 'sig=:proof:',
+        signatureInput: 'sig=("@method");keyid="key"',
+      });
+      const offer = () =>
+        new Response(null, { status: 402, headers: { 'WWW-Authenticate': renderChallengeHeader(stripe) } });
+      const receipt = encode({
+        method: 'stripe',
+        status: 'success',
+        challengeId: stripe.id,
+        reference: 'pi_test',
+        timestamp: '2026-01-01T00:00:00Z',
+      });
+      const request = vi
+        .spyOn(globalThis, 'fetch')
+        .mockResolvedValueOnce(offer())
+        .mockResolvedValueOnce(offer())
+        .mockResolvedValueOnce(offer())
+        .mockResolvedValueOnce(new Response('paid', { headers: { 'Payment-Receipt': receipt } }));
+      const child = new LinkCli();
+      vi.spyOn(child, 'check').mockResolvedValue(undefined);
+      vi.spyOn(child, 'cardId').mockResolvedValue('pm_test');
+      const approved = {
+        id: 'lsrq_test',
+        status: 'approved',
+        network_id: 'profile_live',
+        currency: 'usd',
+        amount: 100,
+        credential_type: 'shared_payment_token' as const,
+      };
+      vi.spyOn(child, 'createRequest').mockResolvedValue(approved);
+      vi.spyOn(child, 'status').mockResolvedValue(approved);
+      vi.spyOn(child, 'withApprovedToken').mockImplementation((_terms, redeem) => redeem('spt_test'));
+      const ctx = agentCtx({ url: SELLER }, payOptions.parse({ interval: 1 }));
+      const link = new LinkPayments('production', child, directory);
+      const frames = await drain(runPayCommand(ctx, inflow, storage, 'https://api.test', link));
+
+      expect(frames.at(-1)).toMatchObject({ outcome: 'paid', body: 'paid' });
+      expect(sign).toHaveBeenCalledOnce();
+      expect(sign.mock.calls[0]?.[0]).toMatchObject({ operation: 'mpp.inspect' });
+      expect(request).toHaveBeenCalledTimes(4);
+      const headers = request.mock.calls.map(([, init]) => new Headers(init?.headers));
+      expect(headers.map((value) => value.has('Signature'))).toEqual([true, false, false, false]);
+      expect(headers[3]?.get('Authorization')).toMatch(/^Payment /);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+      vi.restoreAllMocks();
+    }
+  });
+});
 
 it('routes explicit Production Stripe payments and Link IDs to the local provider without TAP', async () => {
   const { inflow, storage } = authed(makeClient());
@@ -114,6 +290,7 @@ it('routes explicit Production Stripe payments and Link IDs to the local provide
   expect(await run('pay', SELLER, '--payment-method', 'stripe', '--intent', 'subscription')).toContain(
     'LINK_PAY_OPTIONS_INVALID',
   );
+  expect(await run('pay', SELLER, '--payment-method', 'stripe', '--header', 'invalid')).toContain('INVALID_HEADER');
   const redemption = request.mock.calls.find(
     ([, init]) => new Headers(init?.headers).get('Authorization') === 'Payment fixture',
   );
@@ -672,10 +849,7 @@ describe('mpp agent runners', () => {
     const ctx = { agent: true, formatExplicit: true, error: vi.fn() };
     const out = await runSupportedCommand(ctx as never, inflow, storage);
     expect(out).toEqual({
-      kinds: [
-        ...supported.kinds,
-        { method: 'stripe', intents: [{ intent: 'charge', rails: [] }], provider: 'link', selection: 'explicit' },
-      ],
+      kinds: [...supported.kinds, { method: 'stripe', intents: [{ intent: 'charge', rails: [] }], provider: 'link' }],
     });
   });
 

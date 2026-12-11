@@ -3,7 +3,8 @@ import { Inflow, MemoryStorage } from '@inflowpayai/inflow-core';
 import { encode, type MppChallenge, type MppClient, renderChallengeHeader } from '@inflowpayai/mpp';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { __testing } from '../../../../src/commands/mpp/index.js';
-import { fetchOptions } from '../../../../src/commands/mpp/schema.js';
+import { fetchOptions, payOptions } from '../../../../src/commands/mpp/schema.js';
+import { LinkPayments } from '../../../../src/commands/mpp/link-payment.js';
 
 const { runPayCommand, runFetchCommand, runStatusCommand, runCancelCommand, runSupportedCommand, runInspectCommand } =
   __testing;
@@ -74,6 +75,42 @@ async function drain<T>(gen: AsyncGenerator<T>): Promise<T[]> {
 afterEach(() => vi.restoreAllMocks());
 
 describe('mpp TTY runners (renderInkUntilExit paths)', () => {
+  it('hands the selected default Stripe charge to Link in interactive mode', async () => {
+    const offer: MppChallenge = {
+      ...challenge('stripe'),
+      request: encode({
+        amount: '100',
+        currency: 'usd',
+        methodDetails: { networkId: 'profile_live', paymentMethodTypes: ['card'] },
+      }),
+    };
+    const request = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(
+        new Response(null, { status: 402, headers: { 'WWW-Authenticate': renderChallengeHeader(offer) } }),
+      );
+    const createTransaction = vi.fn<MppClient['createTransaction']>();
+    const { inflow, storage } = authed(makeClient({ createTransaction }));
+    const link = new LinkPayments('production');
+    vi.spyOn(link, 'readyCard').mockResolvedValue('pm_test');
+    const pay = vi.spyOn(link, 'pay').mockResolvedValue({
+      provider: 'link',
+      environment: 'production',
+      spend_request_id: 'lsrq_test',
+      state: 'pending',
+      approval_url: 'https://app.link.com/approve',
+    });
+    const ctx = ttyCtx({ url: SELLER }, payOptions.parse({}));
+    await drain(runPayCommand(ctx, inflow, storage, 'https://app', link));
+    expect(ctx.error).not.toHaveBeenCalled();
+    expect(createTransaction).not.toHaveBeenCalled();
+    expect(request).toHaveBeenCalledOnce();
+    expect(pay).toHaveBeenCalledWith(SELLER, expect.objectContaining({ method: 'GET' }), expect.anything(), {
+      challenge: offer,
+      cardId: 'pm_test',
+    });
+  });
+
   it.each([200, 403])('resumes an existing payment in interactive mode with seller status %s', async (status) => {
     const fetch = vi
       .spyOn(globalThis, 'fetch')
