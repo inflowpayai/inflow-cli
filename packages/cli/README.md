@@ -694,8 +694,8 @@ per-protocol detail (pay-to, timeout, extras, challenge ids / digests), use [`in
 [`inflow x402 inspect`](#x402-inspect).
 
 When both protocols return offers, the terminal displays the x402 section first and the MPP section second. Offers are
-ranked within each section. Both `inspect` and `mpp inspect` show returned Stripe challenges as unavailable for payment
-through the CLI. The x402 `Amount` is in raw atomic units; `Asset` is the full on-chain contract address or mint.
+ranked within each section. Both `inspect` and `mpp inspect` show the seller's Stripe offers without checking your local
+Link setup. The x402 `Amount` is in raw atomic units; `Asset` is the full on-chain contract address or mint.
 
 Agent shape — fixed-shape arrays (`mpp` / `x402` are `[]` when a protocol is absent). `odp` is `{ available: false }`,
 adds `{ error: { code, message } }` for an ODP-scoped failure, or is
@@ -1062,9 +1062,10 @@ inflow mpp supported                                        # methods the buyer 
 ### Stripe Link payments
 
 To pay a seller that advertises a Stripe charge with `card` funding, [set up Link CLI](https://link.com/agents), sign in
-to Link with an eligible card, and sign in to InFlow. Select Stripe with `--payment-method stripe`. Production
-authorizes a real charge. Sandbox uses Link test mode and requires a seller that advertises a Stripe test profile. Start
-and finish the payment in the same InFlow environment.
+to Link with an eligible card, and sign in to InFlow. A usable Stripe charge ranks after InFlow instrument and before
+Visa CARD. Use `--payment-method stripe` to choose Stripe regardless of rank. Production authorizes a real charge.
+Sandbox uses Link test mode and requires a seller that advertises a Stripe test profile. Start and finish the payment in
+the same InFlow environment.
 
 ```sh
 inflow mpp pay <seller_url> --payment-method stripe --format json

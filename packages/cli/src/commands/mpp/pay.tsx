@@ -128,6 +128,7 @@ export const PayView: React.FC<PayViewProps> = ({
   useEffect(() => {
     if (
       (phase.kind === 'verification' && !phase.verification.waiting) ||
+      phase.kind === 'external-charge' ||
       phase.kind === 'success' ||
       phase.kind === 'seller-rejected' ||
       phase.kind === 'no-payment-final' ||

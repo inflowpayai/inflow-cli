@@ -44,12 +44,13 @@ export function isPayableChallenge(challenge: MppChallenge): boolean {
 }
 
 const ACCEPT_PAYMENT_HEADER_NAME = 'accept-payment';
-const SUPPORTED_ACCEPT_PAYMENT_CAPABILITIES = [
+const CARD_CHARGE = { method: 'card', intent: INTENT_CHARGE } as const;
+const INFLOW_AND_TEMPO_CAPABILITIES = [
   { method: METHOD_INFLOW, intent: INTENT_CHARGE },
   { method: METHOD_INFLOW, intent: INTENT_SUBSCRIPTION },
   { method: METHOD_TEMPO, intent: INTENT_CHARGE },
-  { method: 'card', intent: INTENT_CHARGE },
 ] as const;
+const SUPPORTED_ACCEPT_PAYMENT_CAPABILITIES = [...INFLOW_AND_TEMPO_CAPABILITIES, CARD_CHARGE];
 
 function formatAcceptPaymentCapability(capability: { method: string; intent: string }): string {
   return `${capability.method}/${capability.intent}`;
@@ -71,8 +72,13 @@ function normalizeCallerAcceptPaymentHeader(headers: Record<string, string>): Re
 
 function resolveAcceptPaymentHeaderValue(
   filters: { paymentMethod?: string | undefined; intent?: string | undefined } = {},
+  additionalChargeMethod?: string,
 ): string {
-  const matching = SUPPORTED_ACCEPT_PAYMENT_CAPABILITIES.filter(
+  const capabilities =
+    additionalChargeMethod === undefined
+      ? SUPPORTED_ACCEPT_PAYMENT_CAPABILITIES
+      : [...INFLOW_AND_TEMPO_CAPABILITIES, { method: additionalChargeMethod, intent: INTENT_CHARGE }, CARD_CHARGE];
+  const matching = capabilities.filter(
     ({ method, intent }) =>
       (filters.paymentMethod === undefined || method === filters.paymentMethod) &&
       (filters.intent === undefined || intent === filters.intent),
@@ -83,6 +89,7 @@ function resolveAcceptPaymentHeaderValue(
 export function resolveAcceptPaymentProbeOptions(
   probeOptions: SellerProbeOptions,
   filters: { paymentMethod?: string | undefined; intent?: string | undefined } = {},
+  additionalChargeMethod?: string,
 ): SellerProbeOptions {
   const callerHeaders = normalizeCallerAcceptPaymentHeader(probeOptions.headers);
   if (callerHeaders !== undefined) {
@@ -97,7 +104,7 @@ export function resolveAcceptPaymentProbeOptions(
     ...probeOptions,
     headers: {
       ...probeOptions.headers,
-      'Accept-Payment': resolveAcceptPaymentHeaderValue(filters),
+      'Accept-Payment': resolveAcceptPaymentHeaderValue(filters, additionalChargeMethod),
     },
   };
 }

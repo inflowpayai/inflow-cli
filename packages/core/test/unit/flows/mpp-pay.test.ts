@@ -338,6 +338,59 @@ async function collect(d: MppPayPipelineDeps): Promise<MppPayEvent[]> {
 
 describe('runMppPayPipeline', () => {
   it.each([
+    { methods: ['stripe'], supported: true, available: true, currency: undefined, outcome: 'external-charge' },
+    { methods: ['stripe'], supported: false, available: true, currency: undefined, outcome: 'NO_INFLOW_MATCH' },
+    {
+      methods: ['stripe', 'stripe'],
+      supported: true,
+      available: true,
+      currency: undefined,
+      outcome: 'NO_INFLOW_MATCH',
+    },
+    { methods: ['stripe'], supported: true, available: false, currency: undefined, outcome: 'LINK_UNAVAILABLE' },
+    { methods: ['stripe', 'inflow'], supported: true, available: false, currency: 'USD', outcome: 'LINK_UNAVAILABLE' },
+    { methods: ['stripe', 'inflow'], supported: true, available: true, currency: 'EUR', outcome: 'NO_FILTERED_MATCH' },
+  ])('handles external charge candidates: $outcome', async ({ methods, supported, available, currency, outcome }) => {
+    const offers = methods.map((method, index) => ({
+      ...challenge(method),
+      id: `offer-${index}`,
+      ...(method === 'stripe' ? { request: encode({ amount: '100', currency: 'usd' }) } : {}),
+    }));
+    server.use(
+      http.get(SELLER, ({ request }) => {
+        const header = request.headers.get('Accept-Payment');
+        expect(header?.includes('stripe/charge')).toBe(available);
+        return new HttpResponse(null, {
+          status: 402,
+          headers: { 'WWW-Authenticate': offers.map(renderChallengeHeader).join(', ') },
+        });
+      }),
+    );
+    const createTransaction = vi.fn<MppClient['createTransaction']>();
+    const events = await collect({
+      ...deps(),
+      client: Object.assign(new MppClient({ apiKey: 'k', baseUrl: INFLOW }), { createTransaction }),
+      ...(currency === undefined ? {} : { currencyFilter: currency }),
+      externalCharge: {
+        method: 'stripe',
+        supports: () => supported,
+        checkAvailability: () =>
+          Promise.resolve(available ? undefined : { code: 'LINK_UNAVAILABLE', message: 'Link unavailable' }),
+      },
+    });
+    expect(createTransaction).not.toHaveBeenCalled();
+    expect(events).toEqual([
+      outcome === 'external-charge'
+        ? { type: 'external-charge', challenge: offers[0] }
+        : expect.objectContaining({ type: 'errored', code: outcome }),
+    ]);
+    const event = events[0];
+    if (event?.type === 'external-charge') {
+      expect(reduceMppPay({ kind: 'probing' }, event)).toEqual({ kind: 'external-charge', challenge: offers[0] });
+    }
+  });
+
+  it.each([
     { filter: undefined, selected: 'chal-inflow' },
     { filter: 'tempo', selected: 'chal-tempo' },
     { filter: 'stripe', selected: undefined },

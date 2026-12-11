@@ -143,6 +143,22 @@ export function supportsLinkCharge(challenge: MppChallenge, url: string): boolea
   }
 }
 
+function stripeOffer(challenge: MppChallenge) {
+  const { description, ...terms } = readCharge(challenge);
+  return { challenge, terms, description };
+}
+
+function availablePaymentHeader(challenge: MppChallenge, headers: Record<string, string>): string {
+  const header = challenge.header ?? 'Authorization';
+  if (new Headers(headers).has(header)) {
+    throw new LinkCliError(
+      'LINK_HEADER_CONFLICT',
+      `The original request already sets the seller payment header (${header}).`,
+    );
+  }
+  return header;
+}
+
 async function probe(transport: SellerRequestTransport, url: string, options: SellerProbeOptions) {
   const headers = new Headers(options.headers);
   if (!headers.has('Accept-Payment')) headers.set('Accept-Payment', 'stripe/charge');
@@ -154,8 +170,7 @@ async function probe(transport: SellerRequestTransport, url: string, options: Se
     );
     const [challenge] = challenges;
     if (challenges.length !== 1 || challenge === undefined) throw new Error();
-    const { description, ...terms } = readCharge(challenge);
-    return { challenge, terms, description };
+    return stripeOffer(challenge);
   } catch {
     throw new LinkCliError(
       'LINK_OFFER_UNAVAILABLE',
@@ -194,11 +209,33 @@ export class LinkPayments {
     return saved;
   }
 
-  async pay(url: string, options: SellerProbeOptions, transport: SellerRequestTransport) {
-    const requestBinding = binding(url, options, this.environment);
+  async readyCard(): Promise<string> {
     await this.link.check();
+    return this.link.cardId();
+  }
+
+  supportsCharge(challenge: MppChallenge, url: string, options: SellerProbeOptions): boolean {
+    try {
+      binding(url, options, this.environment);
+      availablePaymentHeader(challenge, options.headers);
+      return matchesLinkProfile(readCharge(challenge).networkId, this.environment);
+    } catch {
+      return false;
+    }
+  }
+
+  async pay(
+    url: string,
+    options: SellerProbeOptions,
+    transport: SellerRequestTransport,
+    selected?: { challenge: MppChallenge; cardId: string },
+  ) {
+    const requestBinding = binding(url, options, this.environment);
+    if (selected === undefined) await this.link.check();
     await mkdir(this.directory, { recursive: true, mode: 0o700 });
-    const { challenge, terms, description } = await probe(transport, url, options);
+    const { challenge, terms, description } =
+      selected === undefined ? await probe(transport, url, options) : stripeOffer(selected.challenge);
+    availablePaymentHeader(challenge, options.headers);
     if (!matchesLinkProfile(terms.networkId, this.environment)) {
       throw new LinkCliError(
         'LINK_OFFER_ENVIRONMENT_MISMATCH',
@@ -226,7 +263,7 @@ export class LinkPayments {
     const request = await this.link.createRequest({
       ...terms,
       environment: this.environment,
-      paymentMethodId: await this.link.cardId(),
+      paymentMethodId: selected?.cardId ?? (await this.link.cardId()),
       context:
         this.environment === 'sandbox'
           ? `Approve a one-time test payment of ${price} to ${sellerHost}.${descriptionText} This test does not authorize a live charge using your Link payment method.`
@@ -313,15 +350,10 @@ export class LinkPayments {
         'The seller’s Stripe terms changed after the original Link request. Do not redeem it.',
       );
     }
+    const header = availablePaymentHeader(challenge, options.headers);
     return this.link.withApprovedToken(
       { id, ...terms },
       async (token) => {
-        const header = challenge.header ?? 'Authorization';
-        if (new Headers(options.headers).has(header))
-          throw new LinkCliError(
-            'LINK_HEADER_CONFLICT',
-            'The original request already sets the seller payment header.',
-          );
         const credential = `Payment ${encode({ challenge, payload: { spt: token } })}`;
         try {
           // Commit the attempt before sending, including across processes. Never retry an uncertain submission.

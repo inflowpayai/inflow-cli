@@ -91,6 +91,13 @@ function receipt(challengeId = 'challenge') {
 }
 
 describe('Stripe Link payment lifecycle', () => {
+  it('excludes unusable targets, malformed terms, and profiles for the other environment from default selection', () => {
+    const stripe = parseChallengeHeader(challenge());
+    expect(payments.supportsCharge(stripe, url, input)).toBe(true);
+    expect(payments.supportsCharge(stripe, 'http://seller.example/paid', input)).toBe(false);
+    expect(payments.supportsCharge({ ...stripe, request: 'invalid' }, url, input)).toBe(false);
+    expect(payments.supportsCharge(parseChallengeHeader(challenge('100', 'profile_live')), url, input)).toBe(false);
+  });
   let directory: string;
   let link: LinkCli;
   let spies: ReturnType<typeof mockLink>;
@@ -297,12 +304,24 @@ describe('Stripe Link payment lifecycle', () => {
     await expect(payments.pay(url, input, transport)).rejects.toMatchObject({ code: 'LINK_REQUEST_NOT_SAVED' });
   });
 
-  it('refuses a seller payment header collision before submitting the credential', async () => {
+  it('refuses a seller payment header collision before creating or requesting approval', async () => {
+    const authorization = { ...input, headers: { authorization: 'Bearer original' } };
+    await expect(payments.pay(url, authorization, transport)).rejects.toMatchObject({ code: 'LINK_HEADER_CONFLICT' });
+    expect(spies.create).not.toHaveBeenCalled();
+    expect(spies.approval).not.toHaveBeenCalled();
+  });
+
+  it('allows bearer authorization when the seller selects a separate payment header, but checks again on fetch', async () => {
     const authorization = { ...input, headers: { Authorization: 'Bearer original' } };
-    await payments.pay(url, authorization, transport);
+    const separateHeader = { ...parseChallengeHeader(challenge()), header: 'Payment-Authorization' };
+    expect(payments.supportsCharge(separateHeader, url, authorization)).toBe(true);
+    seller.mockResolvedValueOnce(response(402, { 'www-authenticate': renderChallengeHeader(separateHeader) }));
+    await expect(payments.pay(url, authorization, transport)).resolves.toMatchObject({ state: 'pending' });
+    expect(spies.approval).toHaveBeenCalledOnce();
     await expect(payments.fetch(id, url, authorization, transport, output)).rejects.toMatchObject({
       code: 'LINK_HEADER_CONFLICT',
     });
+    expect(spies.redeem).not.toHaveBeenCalled();
   });
 
   it('withholds a seller body that echoes the token', async () => {
