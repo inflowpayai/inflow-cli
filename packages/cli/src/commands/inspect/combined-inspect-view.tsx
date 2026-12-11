@@ -336,7 +336,8 @@ const MppSectionView: React.FC<{ section: MppSection }> = ({ section }) => {
       </Text>
     );
   }
-  const challenges = section.advertisedChallenges ?? (section.kind === 'challenges' ? section.challenges : []);
+  const payableChallenges = section.kind === 'challenges' ? section.challenges : [];
+  const challenges = section.advertisedChallenges ?? payableChallenges;
   const count = challenges.length;
   return (
     <Box flexDirection="column">
