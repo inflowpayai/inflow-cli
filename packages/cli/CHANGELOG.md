@@ -1,5 +1,34 @@
 # @inflowpayai/inflow
 
+## 0.17.0
+
+### Minor Changes
+
+- [#209](https://github.com/inflowpayai/inflow-cli/pull/209)
+  [`515c811`](https://github.com/inflowpayai/inflow-cli/commit/515c8114a28991c1c06f4dd3b011ac33ae1fa794) Thanks
+  [@nkavian](https://github.com/nkavian)! - Add one-time Stripe Link payments to MPP. Production creates live spend
+  requests and Sandbox uses Link test mode. The CLI includes usable Stripe Link offers in the default MPP payment order,
+  uses the existing polling flags and payment states, and returns structured status, fetch, and cancel actions. The
+  payment token goes directly to the seller, never to command output.
+
+- [#207](https://github.com/inflowpayai/inflow-cli/pull/207)
+  [`8a2e453`](https://github.com/inflowpayai/inflow-cli/commit/8a2e453a0ff5b7080eeaac00f5ea5c0fc797629b) Thanks
+  [@nkavian](https://github.com/nkavian)! - Rank x402 and MPP offers by settlement rail and show seller-advertised MPP
+  challenges with CLI support information, including Stripe offers that are unavailable for payment.
+
+### Patch Changes
+
+- [#205](https://github.com/inflowpayai/inflow-cli/pull/205)
+  [`c75b677`](https://github.com/inflowpayai/inflow-cli/commit/c75b677eaf4e8fba8034a5a41a50e9271cba60e3) Thanks
+  [@nkavian](https://github.com/nkavian)! - Recover macOS vault daemons after an upgrade removes their executable, and
+  stop the vault daemon during Homebrew upgrades without deleting saved credentials.
+
+- [#211](https://github.com/inflowpayai/inflow-cli/pull/211)
+  [`712e46e`](https://github.com/inflowpayai/inflow-cli/commit/712e46ee2391b3fb902c67561af36e7df9681559) Thanks
+  [@nkavian](https://github.com/nkavian)! - Select the first eligible Stripe Link offer and redeem only the approved
+  terms. Preserve the core inspection result for unsupported MPP methods and the CLI protocol summary order while
+  keeping all advertised offers in the ranked output. Run the npm-installed Link CLI through Node on Windows.
+
 ## 0.16.0
 
 ### Minor Changes
