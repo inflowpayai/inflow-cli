@@ -1,9 +1,12 @@
 import { execFile } from 'node:child_process';
+import { access } from 'node:fs/promises';
+import { win32 } from 'node:path';
 import { promisify } from 'node:util';
 import type { InflowEnvironment } from '@inflowpayai/inflow-core';
 import { z } from 'incur';
 
 const execute = promisify(execFile);
+const executeOptions = { windowsHide: true, timeout: 30_000, maxBuffer: 1024 * 1024 };
 const requestId = z.string().regex(/^lsrq_[A-Za-z0-9]+$/);
 const approvalUrl = z.url().refine((value) => {
   const url = new URL(value);
@@ -52,16 +55,51 @@ export class LinkCliError extends Error {
   }
 }
 
+async function findWindowsExecutable(name: string): Promise<string | undefined> {
+  for (const directory of (process.env['PATH'] ?? '').split(';')) {
+    const path = directory.trim().replace(/^"|"$/g, '');
+    if (!win32.isAbsolute(path)) continue;
+    const candidate = win32.join(path, name);
+    try {
+      await access(candidate);
+      return candidate;
+    } catch {
+      continue;
+    }
+  }
+  return undefined;
+}
+
+async function executeLink(binary: string, args: string[]) {
+  try {
+    return await execute(binary, args, executeOptions);
+  } catch (error) {
+    if (
+      process.platform !== 'win32' ||
+      binary !== 'link-cli' ||
+      !(error instanceof Error) ||
+      !('code' in error) ||
+      error.code !== 'ENOENT'
+    ) {
+      throw error;
+    }
+    // Invoke the npm entry point directly so seller text stays in an argument, outside cmd.exe.
+    const shim = await findWindowsExecutable('link-cli.cmd');
+    if (shim === undefined) throw error;
+    const node = await findWindowsExecutable('node.exe');
+    if (node === undefined) throw error;
+    const entry = win32.join(win32.dirname(shim), 'node_modules', '@stripe', 'link-cli', 'dist', 'cli.js');
+    await access(entry);
+    return execute(node, [entry, ...args], executeOptions);
+  }
+}
+
 export class LinkCli {
   constructor(private readonly binary = 'link-cli') {}
 
   private async run(args: string[]): Promise<string> {
     try {
-      const { stdout } = await execute(this.binary, args, {
-        windowsHide: true,
-        timeout: 30_000,
-        maxBuffer: 1024 * 1024,
-      });
+      const { stdout } = await executeLink(this.binary, args);
       return stdout;
     } catch (error) {
       if (error instanceof Error && 'code' in error && error.code === 'ENOENT') {

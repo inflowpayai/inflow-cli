@@ -4,9 +4,11 @@ import { LinkCli } from '../../../../src/commands/mpp/link-cli.js';
 const exec = vi.hoisted(() =>
   vi.fn<(binary: string, args: string[], options: object) => Promise<{ stdout: string }>>(),
 );
+const access = vi.hoisted(() => vi.fn<(path: string) => Promise<void>>());
 vi.mock('node:child_process', () => ({
   execFile: Object.assign(vi.fn(), { [Symbol.for('nodejs.util.promisify.custom')]: exec }),
 }));
+vi.mock('node:fs/promises', () => ({ access }));
 
 const id = 'lsrq_example';
 const context =
@@ -29,6 +31,33 @@ function reply(value: unknown) {
 }
 
 describe('Link CLI payment boundary', () => {
+  it('runs the Windows npm entry point directly and preserves seller context as one argument', async () => {
+    const node = 'C:\\Program Files\\nodejs\\node.exe';
+    const npm = 'C:\\Example User\\npm';
+    const entry = `${npm}\\node_modules\\@stripe\\link-cli\\dist\\cli.js`;
+    const contextWithPunctuation = `${context} Seller description: "A & B".`;
+    vi.stubGlobal('process', {
+      ...process,
+      platform: 'win32',
+      env: { ...process.env, PATH: `"C:\\Program Files\\nodejs";${npm}` },
+    });
+    access.mockImplementation((path) =>
+      [node, `${npm}\\link-cli.cmd`, entry].includes(path) ? Promise.resolve() : Promise.reject(new Error('Absent')),
+    );
+    exec.mockRejectedValueOnce(Object.assign(new Error('spawn link-cli ENOENT'), { code: 'ENOENT' }));
+    reply({ ...request, status: 'created' });
+    try {
+      await cli.createRequest({ ...terms, environment: 'sandbox', context: contextWithPunctuation, paymentMethodId });
+      expect(exec.mock.lastCall?.[0]).toBe(node);
+      expect(exec.mock.lastCall?.[1]?.slice(0, 3)).toEqual([entry, 'spend-request', 'create']);
+      expect(exec.mock.lastCall?.[1]).toContain(`--context=${contextWithPunctuation}`);
+      expect(exec.mock.lastCall?.[1]).toContain('--test');
+    } finally {
+      access.mockReset();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('detects the installed version and requires sign-in', async () => {
     exec.mockResolvedValueOnce({ stdout: '1.8.0\n' });
     reply({ authenticated: false });

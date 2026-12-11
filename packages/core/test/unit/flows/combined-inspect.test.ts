@@ -156,6 +156,10 @@ describe('runCombinedInspectPipeline', () => {
     expect(event?.type).toBe('inspected');
     if (event?.type !== 'inspected') return;
     const offers = combinedPaymentOffers(event.result.mpp, event.result.x402);
+    expect(event.result.mpp.kind).toBe('challenges');
+    if (event.result.mpp.kind !== 'challenges') return;
+    expect(event.result.mpp.advertisedChallenges?.find(({ method }) => method === 'stripe')?.payable).toBe(false);
+    expect(event.result.mpp.challenges.map(({ method }) => method)).not.toContain('stripe');
     expect(offers.map((offer) => (offer.protocol === 'mpp' ? offer.challenge.id : offer.accept.scheme))).toEqual([
       'balance',
       'balance-first',
@@ -698,7 +702,14 @@ describe('runCombinedInspectPipeline', () => {
     const [event] = await collect();
     expect(event?.type).toBe('inspected');
     if (event?.type !== 'inspected') return;
-    expect(event.result.mpp).toMatchObject({ kind: 'challenges', challenges: [{ method: 'stripe', payable: false }] });
+    expect(event.result.mpp).toMatchObject({
+      kind: 'none-inflow',
+      methods: ['stripe'],
+      advertisedChallenges: [{ method: 'stripe', payable: false }],
+    });
+    expect(combinedPaymentOffers(event.result.mpp, event.result.x402)).toMatchObject([
+      { protocol: 'mpp', challenge: { method: 'stripe', payable: false } },
+    ]);
   });
 
   it('one side malformed surfaces as a section error, not a whole-command failure', async () => {
