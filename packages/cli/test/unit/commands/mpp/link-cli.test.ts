@@ -4,9 +4,11 @@ import { LinkCli } from '../../../../src/commands/mpp/link-cli.js';
 const exec = vi.hoisted(() =>
   vi.fn<(binary: string, args: string[], options: object) => Promise<{ stdout: string }>>(),
 );
+const access = vi.hoisted(() => vi.fn<(path: string) => Promise<void>>());
 vi.mock('node:child_process', () => ({
   execFile: Object.assign(vi.fn(), { [Symbol.for('nodejs.util.promisify.custom')]: exec }),
 }));
+vi.mock('node:fs/promises', () => ({ access }));
 
 const id = 'lsrq_example';
 const context =
@@ -23,12 +25,62 @@ const request = {
 };
 const futureToken = { id: 'spt_example', valid_until: '2999-01-01T00:00:00Z' };
 const cli = new LinkCli();
+const windowsNode = 'C:\\Program Files\\nodejs\\node.exe';
+const windowsNpm = 'C:\\Example User\\npm';
+const windowsShim = `${windowsNpm}\\link-cli.cmd`;
+const windowsPath = `relative;"C:\\Program Files\\nodejs";${windowsNpm}`;
+
+function mockWindowsLink(path: string | undefined, files: string[]) {
+  vi.stubGlobal('process', {
+    ...process,
+    platform: 'win32',
+    env: { ...process.env, PATH: path },
+  });
+  access.mockImplementation((file) =>
+    files.includes(file) ? Promise.resolve() : Promise.reject(Object.assign(new Error('Absent'), { code: 'ENOENT' })),
+  );
+  exec.mockRejectedValueOnce(Object.assign(new Error('spawn link-cli ENOENT'), { code: 'ENOENT' }));
+}
 
 function reply(value: unknown) {
   exec.mockResolvedValueOnce({ stdout: JSON.stringify([value]) });
 }
 
 describe('Link CLI payment boundary', () => {
+  it('runs the Windows npm entry point directly and preserves seller context as one argument', async () => {
+    const entry = `${windowsNpm}\\node_modules\\@stripe\\link-cli\\dist\\cli.js`;
+    const contextWithPunctuation = `${context} Seller description: "A & B".`;
+    mockWindowsLink(windowsPath, [windowsNode, windowsShim, entry]);
+    reply({ ...request, status: 'created' });
+    try {
+      await cli.createRequest({ ...terms, environment: 'sandbox', context: contextWithPunctuation, paymentMethodId });
+      expect(exec.mock.lastCall?.[0]).toBe(windowsNode);
+      expect(exec.mock.lastCall?.[1]?.slice(0, 3)).toEqual([entry, 'spend-request', 'create']);
+      expect(exec.mock.lastCall?.[1]).toContain(`--context=${contextWithPunctuation}`);
+      expect(exec.mock.lastCall?.[1]).toContain('--test');
+    } finally {
+      access.mockReset();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it.each([
+    { missing: 'PATH', path: undefined, files: [] },
+    { missing: 'the npm shim', path: windowsPath, files: [windowsNode] },
+    { missing: 'Node', path: windowsPath, files: [windowsShim] },
+    { missing: 'the npm entry point', path: windowsPath, files: [windowsNode, windowsShim] },
+  ])('reports Link unavailable on Windows without $missing', async ({ path, files }) => {
+    mockWindowsLink(path, files);
+    try {
+      const calls = exec.mock.calls.length;
+      await expect(cli.check()).rejects.toMatchObject({ code: 'LINK_CLI_UNAVAILABLE' });
+      expect(exec).toHaveBeenCalledTimes(calls + 1);
+    } finally {
+      access.mockReset();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('detects the installed version and requires sign-in', async () => {
     exec.mockResolvedValueOnce({ stdout: '1.8.0\n' });
     reply({ authenticated: false });

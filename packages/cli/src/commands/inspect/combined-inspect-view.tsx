@@ -158,8 +158,7 @@ function paymentSummary(
   else if (section === undefined) currentRequest = 'Payment not required';
   else if (section.kind === 'absent') currentRequest = 'No live challenge';
   else if (section.kind === 'error') currentRequest = 'Challenge could not be decoded';
-  else if (section.kind === 'challenges' && section.challenges.every(({ payable }) => payable === false))
-    currentRequest = 'Payment required; unsupported method';
+  else if (section.kind === 'none-inflow') currentRequest = 'Payment required; unsupported method';
   else currentRequest = 'Payment required';
   return {
     capability: protocol,
@@ -201,8 +200,8 @@ export function detectedProtocols(odp: OdpSection, aep: AepSection, mpp: MppSect
   const out: string[] = [];
   if (odp.kind === 'service') out.push('odp');
   if (aep.kind !== 'absent') out.push('aep');
-  if (x402.kind === 'accepts' && x402.accepts.length > 0) out.push('x402');
   if (mpp.kind === 'challenges' && mpp.challenges.some(({ payable }) => payable !== false)) out.push('mpp');
+  if (x402.kind === 'accepts' && x402.accepts.length > 0) out.push('x402');
   return out;
 }
 
@@ -337,7 +336,9 @@ const MppSectionView: React.FC<{ section: MppSection }> = ({ section }) => {
       </Text>
     );
   }
-  const count = section.challenges.length;
+  const payableChallenges = section.kind === 'challenges' ? section.challenges : [];
+  const challenges = section.advertisedChallenges ?? payableChallenges;
+  const count = challenges.length;
   return (
     <Box flexDirection="column">
       <Text>
@@ -345,11 +346,10 @@ const MppSectionView: React.FC<{ section: MppSection }> = ({ section }) => {
         {'  '}
         <Text dimColor>WWW-Authenticate: Payment</Text>
         {'  ·  '}
-        <Text dimColor>{`realm ${section.realm}`}</Text>
-        {'  ·  '}
+        {section.realm !== undefined && <Text dimColor>{`realm ${section.realm}  ·  `}</Text>}
         <Text dimColor>{`${String(count)} challenge${count === 1 ? '' : 's'}`}</Text>
       </Text>
-      <MppChallengePresentation challenges={section.challenges} />
+      <MppChallengePresentation challenges={challenges} />
     </Box>
   );
 };

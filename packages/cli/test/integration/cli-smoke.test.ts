@@ -1667,7 +1667,7 @@ describe('cli smoke', () => {
             }
             if (command.length === 1) {
               expect(frame).toMatchObject({
-                detected: [...(retained.length === 0 ? [] : ['x402']), ...(mpp ? ['mpp'] : [])],
+                detected: [...(mpp ? ['mpp'] : []), ...(retained.length === 0 ? [] : ['x402'])],
               });
             }
             const decoded = await run(['x402', 'decode', header, '--format', 'json']);

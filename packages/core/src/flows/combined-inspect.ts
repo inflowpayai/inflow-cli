@@ -19,8 +19,20 @@ import { parseX402HeaderFromProbe } from './x402-inspect.js';
 export type MppSection =
   /** No `WWW-Authenticate: Payment` header on the 402. */
   | { kind: 'absent' }
-  /** Header present and decoded. */
-  | { kind: 'challenges'; realm: string; challenges: readonly DecodedChallenge[] }
+  /** Header present with at least one supported MPP challenge. */
+  | {
+      kind: 'challenges';
+      realm: string;
+      challenges: readonly DecodedChallenge[];
+      advertisedChallenges?: readonly DecodedChallenge[];
+    }
+  /** Header present with only unsupported MPP challenges. */
+  | {
+      kind: 'none-inflow';
+      methods: readonly string[];
+      realm?: string;
+      advertisedChallenges?: readonly DecodedChallenge[];
+    }
   /** Header present but the codec rejected it. */
   | { kind: 'error'; code: string; message: string };
 
@@ -257,18 +269,32 @@ export function buildMppSection(
   const parse = parseMppHeaderFromProbe(probe);
   if (parse.kind === 'absent') return { kind: 'absent' };
   if (parse.kind === 'error') return { kind: 'error', code: parse.code, message: parse.message };
+  const advertisedChallenges = inspectMppChallenges(parse.challenges, supportsAdditionalChallenge);
+  const challenges = advertisedChallenges.filter(({ payable }) => payable === true);
+  if (challenges.length === 0) {
+    return {
+      kind: 'none-inflow',
+      methods: [...new Set(advertisedChallenges.map(({ method }) => method))].sort((a, b) => a.localeCompare(b)),
+      realm: parse.realm,
+      advertisedChallenges,
+    };
+  }
   return {
     kind: 'challenges',
     realm: parse.realm,
-    challenges: inspectMppChallenges(parse.challenges, supportsAdditionalChallenge),
+    challenges,
+    ...(challenges.length === advertisedChallenges.length ? {} : { advertisedChallenges }),
   };
 }
 
 export function combinedPaymentOffers(mpp: MppSection, x402: X402Section): RankedPaymentOffer[] {
-  return rankPaymentOffers(
-    mpp.kind === 'challenges' ? mpp.challenges : [],
-    x402.kind === 'accepts' ? x402.accepts : [],
-  );
+  const challenges =
+    mpp.kind === 'challenges'
+      ? (mpp.advertisedChallenges ?? mpp.challenges)
+      : mpp.kind === 'none-inflow'
+        ? (mpp.advertisedChallenges ?? [])
+        : [];
+  return rankPaymentOffers(challenges, x402.kind === 'accepts' ? x402.accepts : []);
 }
 
 /** Build the x402 section from a 402 probe — decode the `PAYMENT-REQUIRED` header into the buyer-facing accepts. */

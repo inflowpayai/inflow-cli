@@ -380,18 +380,13 @@ export async function runMppPayPipeline(deps: MppPayPipelineDeps, emit: (event: 
       ...(deps.instrumentId !== undefined ? { intent: 'charge' } : {}),
     };
     const supportedChallenges = filterPayableChallenges(challenges);
-    const externalOffers =
-      externalCharge === undefined
-        ? []
-        : challenges.filter(({ method, intent }) => method === externalCharge.method && intent === 'charge');
-    const [externalOffer] = externalOffers;
     const externalMatch =
-      externalOffers.length === 1 &&
-      externalOffer !== undefined &&
-      filterChallenges([externalOffer], filters).length === 1 &&
-      externalCharge?.supports(externalOffer)
-        ? externalOffer
-        : undefined;
+      externalCharge === undefined
+        ? undefined
+        : filterChallenges(
+            challenges.filter(({ method, intent }) => method === externalCharge.method && intent === 'charge'),
+            filters,
+          ).find(externalCharge.supports);
     if (externalMatch !== undefined && unavailable === undefined) supportedChallenges.push(externalMatch);
     if (supportedChallenges.length === 0) {
       emit({

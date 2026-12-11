@@ -145,6 +145,28 @@ describe('Stripe Link payment lifecycle', () => {
     expect(seller.mock.calls[0]?.[0].headers['accept-payment']).toBe('stripe/charge');
   });
 
+  it('chooses the first eligible offer and redeems its approved terms when the seller reorders offers', async () => {
+    const approved = challenge();
+    const other = challenge('200');
+    seller
+      .mockResolvedValueOnce(
+        response(402, {
+          'www-authenticate': [challenge('100', 'profile_live'), approved, other].join(', '),
+        }),
+      )
+      .mockResolvedValueOnce(response(402, { 'www-authenticate': [other, approved].join(', ') }))
+      .mockResolvedValueOnce(response(200, { 'payment-receipt': receipt() }, 'paid'));
+
+    await expect(payments.pay(url, input, transport)).resolves.toMatchObject({ state: 'pending' });
+    expect(spies.create).toHaveBeenCalledWith(expect.objectContaining(terms));
+    await expect(payments.fetch(id, url, input, transport, output)).resolves.toMatchObject({ outcome: 'paid' });
+    expect(spies.redeem).toHaveBeenCalledWith({ id, ...terms }, expect.any(Function), expect.any(Function));
+    const authorization = seller.mock.calls[2]?.[0].additionalAuthenticationHeaders?.['Authorization'] ?? '';
+    expect(decode(authorization.slice(8))).toMatchObject({
+      challenge: { request: parseChallengeHeader(approved).request },
+    });
+  });
+
   it('creates, approves and submits a live charge from the original production request', async () => {
     const networkId = 'profile_1Live';
     const liveUrl = `${url}?key=private-query`;

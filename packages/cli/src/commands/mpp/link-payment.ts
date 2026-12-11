@@ -40,6 +40,7 @@ const attempt = z.object({
 });
 
 type Attempt = z.infer<typeof attempt>;
+type ChargeTerms = Pick<Attempt, 'networkId' | 'amount' | 'currency'>;
 
 export function linkState(request: LinkRequest) {
   const { id, status, status_details: details } = request;
@@ -159,24 +160,57 @@ function availablePaymentHeader(challenge: MppChallenge, headers: Record<string,
   return header;
 }
 
-async function probe(transport: SellerRequestTransport, url: string, options: SellerProbeOptions) {
+async function probeStripeOffers(transport: SellerRequestTransport, url: string, options: SellerProbeOptions) {
   const headers = new Headers(options.headers);
   if (!headers.has('Accept-Payment')) headers.set('Accept-Payment', 'stripe/charge');
   const response = await transport.request({ ...options, headers: Object.fromEntries(headers), url });
   try {
     if (response.status !== 402) throw new Error();
-    const challenges = parseChallengeHeaders(response.headers.get('www-authenticate') ?? '').filter(
-      (offer) => offer.method === 'stripe' && offer.intent === 'charge',
-    );
-    const [challenge] = challenges;
-    if (challenges.length !== 1 || challenge === undefined) throw new Error();
-    return stripeOffer(challenge);
+    const offers = parseChallengeHeaders(response.headers.get('www-authenticate') ?? '').flatMap((challenge) => {
+      try {
+        return [stripeOffer(challenge)];
+      } catch {
+        return [];
+      }
+    });
+    if (offers.length === 0) throw new Error();
+    return offers;
   } catch {
     throw new LinkCliError(
       'LINK_OFFER_UNAVAILABLE',
-      'The seller must return one usable Stripe charge that accepts card funding.',
+      'The seller must return a usable Stripe charge that accepts card funding.',
     );
   }
+}
+
+function selectStripeOffer(
+  offers: readonly ReturnType<typeof stripeOffer>[],
+  options: SellerProbeOptions,
+  environment: InflowEnvironment,
+  approved?: ChargeTerms,
+) {
+  const matching = offers.filter(({ terms }) =>
+    approved === undefined
+      ? matchesLinkProfile(terms.networkId, environment)
+      : terms.networkId === approved.networkId &&
+        terms.amount === approved.amount &&
+        terms.currency === approved.currency,
+  );
+  const [first] = matching;
+  if (first === undefined) {
+    if (approved !== undefined) {
+      throw new LinkCliError(
+        'LINK_TERMS_CHANGED',
+        'The seller’s Stripe terms changed after the original Link request. Do not redeem it.',
+      );
+    }
+    throw new LinkCliError(
+      'LINK_OFFER_ENVIRONMENT_MISMATCH',
+      `The seller did not advertise a Stripe profile for the InFlow ${environment} environment.`,
+    );
+  }
+  const headers = new Headers(options.headers);
+  return matching.find(({ challenge }) => !headers.has(challenge.header ?? 'Authorization')) ?? first;
 }
 
 export class LinkPayments {
@@ -234,7 +268,9 @@ export class LinkPayments {
     if (selected === undefined) await this.link.check();
     await mkdir(this.directory, { recursive: true, mode: 0o700 });
     const { challenge, terms, description } =
-      selected === undefined ? await probe(transport, url, options) : stripeOffer(selected.challenge);
+      selected === undefined
+        ? selectStripeOffer(await probeStripeOffers(transport, url, options), options, this.environment)
+        : stripeOffer(selected.challenge);
     availablePaymentHeader(challenge, options.headers);
     if (!matchesLinkProfile(terms.networkId, this.environment)) {
       throw new LinkCliError(
@@ -343,13 +379,12 @@ export class LinkPayments {
     }
     const request = await this.link.status(id);
     if (request.status !== 'approved') return linkState(request);
-    const { challenge, terms } = await probe(transport, url, options);
-    if (terms.networkId !== saved.networkId || terms.amount !== saved.amount || terms.currency !== saved.currency) {
-      throw new LinkCliError(
-        'LINK_TERMS_CHANGED',
-        'The seller’s Stripe terms changed after the original Link request. Do not redeem it.',
-      );
-    }
+    const { challenge, terms } = selectStripeOffer(
+      await probeStripeOffers(transport, url, options),
+      options,
+      this.environment,
+      saved,
+    );
     const header = availablePaymentHeader(challenge, options.headers);
     return this.link.withApprovedToken(
       { id, ...terms },

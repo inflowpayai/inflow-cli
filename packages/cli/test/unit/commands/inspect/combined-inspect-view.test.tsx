@@ -53,7 +53,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function mppHeader(method = 'inflow', subscription = false): string {
+function mppHeader(method = 'inflow', subscription = false, stripePaymentMethodTypes = ['card', 'link']): string {
   const request =
     method === 'tempo'
       ? {
@@ -67,7 +67,7 @@ function mppHeader(method = 'inflow', subscription = false): string {
           currency: method === 'stripe' ? 'usd' : 'USDC',
           methodDetails:
             method === 'stripe'
-              ? { networkId: 'profile_seller', paymentMethodTypes: ['card', 'link'] }
+              ? { networkId: 'profile_seller', paymentMethodTypes: stripePaymentMethodTypes }
               : { rail: 'balance' },
           ...(subscription ? { periodCount: 1, periodUnit: 'month', subscriptionExpires: '2999-12-31T00:00:00Z' } : {}),
         };
@@ -463,6 +463,21 @@ describe('CombinedInspectView', () => {
     expect(frame).toContain('tempo');
     // Raw wire amount — the CLI does not translate base units to a decimal.
     expect(frame).toContain('10000');
+    unmount();
+  });
+
+  it('shows an unsupported Stripe offer in the MPP section and capability summary', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response('payment required', {
+        status: 402,
+        headers: { 'WWW-Authenticate': mppHeader('stripe', false, ['link']) },
+      }),
+    );
+    const { lastFrame, unmount } = renderView();
+    await settle();
+    const frame = lastFrame() ?? '';
+    expect(frame).toContain('Payment required; unsupported method');
+    expect(frame).toMatch(/── MPP ──[^\n]+1 challenge[\s\S]+stripe\s+charge[^\n]+link/);
     unmount();
   });
 
