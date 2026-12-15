@@ -560,14 +560,35 @@ inflow odp offerings discover a100 \
 List and search return one terse page as `{ service_origin, odp_version, items, next?, refinements? }`; get returns
 `{ service_origin, offering }`, where `offering` is the SDK's enriched full Offering including resolved Attribute Schema
 and normalized Actions when available. Each repeatable `--filter` contains one JSON-encoded ODP filter expression. Use
-`capabilities` to resolve Service and Collection filter and sort definitions before constructing those expressions.
+`capabilities` to resolve Service and Collection filter and sort definitions before constructing those expressions. Each
+resolved filter includes a boolean `refinable`. Only `true` advertises counts for `--refinement`. A filter can support
+equality without counts. Direct search rejects counts for resolved filters without refinement support with
+`ODP_REFINEMENT_UNSUPPORTED` (exit 2), even if another filter source fails. It rejects unknown identifiers only when the
+filter catalog is complete and nonempty. If the Service omits `get-collection`, scoped searches check Service-wide
+filters and leave unknown identifiers to the Service. In human output, “at least” marks a lower bound on a count.
+
 Continuations are passed back to the Service SDK unchanged through `--next` and cannot be combined with a new search.
 
 `offerings discover` first selects Services through the canonical directory and then queries each Service's own ODP
 catalog. The directory does not hold a global Offering catalog. Without an explicit directory operation filter, the
 command derives the required Offering operation from the requested search, Collection, or list behavior. Its structured
-result is `{ items }`, with each item containing the matched `service` and `offering`. Service failures are omitted from
-this aggregate result; direct per-Service commands remain available when the caller needs a specific failure.
+result is `{ items, issues }`. Each item contains the matched `service` and `offering`. Each issue includes
+`service_origin`, `service_id` when available, `code`, `message`, and `retryable`.
+
+Completed discovery exits with status 0. Check `issues` before treating an empty `items` array as no matches. A nonempty
+`issues` array means discovery was incomplete, even when other Services returned matches. The terminal lists affected
+origins and guidance after any matches. Discovery preserves the requested constraints on every Service. Directory or
+command failures still produce a command error.
+
+| Issue code                          | Guidance                                                          |
+| ----------------------------------- | ----------------------------------------------------------------- |
+| `ODP_DISCOVERY_REQUEST_REJECTED`    | Check the requested constraints against the Service capabilities. |
+| `ODP_DISCOVERY_ACCESS_DENIED`       | Check authentication and access.                                  |
+| `ODP_DISCOVERY_NOT_FOUND`           | Check the Service and requested Collection.                       |
+| `ODP_DISCOVERY_RATE_LIMITED`        | Retry later.                                                      |
+| `ODP_DISCOVERY_SERVICE_UNAVAILABLE` | Retry later.                                                      |
+| `ODP_DISCOVERY_TRANSPORT_FAILED`    | Check connectivity before retrying.                               |
+| `ODP_DISCOVERY_FAILED`              | Inspect the Service directly.                                     |
 
 ### `odp actions`
 

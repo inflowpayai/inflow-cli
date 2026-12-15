@@ -175,10 +175,10 @@ export async function requireServiceOperation(
   service: ServiceInspectionClient,
   operation: OdpOperation,
   alternative?: OperationAlternative,
-): Promise<void> {
+): Promise<OdpOperation[]> {
   const inspection = await service.inspect();
   const operations = inspection.capabilities.operations.map(({ name }) => name).sort();
-  if (operations.includes(operation)) return;
+  if (operations.includes(operation)) return operations;
 
   const advertised =
     operations.length === 0

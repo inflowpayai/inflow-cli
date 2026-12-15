@@ -262,11 +262,12 @@ export const offeringOutput = z.object({
     .meta({ additionalProperties: true })
     .describe('Full Offering.'),
 });
+const resolvedFilter = filter.extend({ refinable: z.boolean() }).meta({ additionalProperties: true });
 export const capabilitiesOutput = z.object({
   service_origin: z.string().describe('Owning Service origin.'),
-  filters: z.array(filter).describe('Resolved filter definitions.'),
+  filters: z.array(resolvedFilter).describe('Resolved filter definitions.'),
   sorts: z
-    .array(sort.extend({ filters: z.array(filter) }).meta({ additionalProperties: true }))
+    .array(sort.extend({ filters: z.array(resolvedFilter) }).meta({ additionalProperties: true }))
     .describe('Resolved sort definitions and their filters.'),
   issues: z
     .array(
@@ -282,6 +283,25 @@ export const directoryServiceOutput = serviceDocumentOutput
   })
   .meta({ additionalProperties: true });
 export const discoveryOutput = z.object({
+  issues: z
+    .array(
+      z.object({
+        service_origin: z.string(),
+        service_id: z.string().optional(),
+        code: z.enum([
+          'ODP_DISCOVERY_REQUEST_REJECTED',
+          'ODP_DISCOVERY_ACCESS_DENIED',
+          'ODP_DISCOVERY_NOT_FOUND',
+          'ODP_DISCOVERY_RATE_LIMITED',
+          'ODP_DISCOVERY_SERVICE_UNAVAILABLE',
+          'ODP_DISCOVERY_TRANSPORT_FAILED',
+          'ODP_DISCOVERY_FAILED',
+        ]),
+        message: z.string(),
+        retryable: z.boolean(),
+      }),
+    )
+    .describe('Service failures that made discovery incomplete.'),
   items: z
     .array(z.object({ service: directoryServiceOutput, offering }))
     .describe('Offerings paired with their directory Service metadata.'),

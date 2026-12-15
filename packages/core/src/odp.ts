@@ -21,6 +21,7 @@ import {
   type DirectorySuggestionRequest,
 } from '@offering-protocol/directory';
 import type { InflowEnvironment } from './config.js';
+import { InflowTransportError } from './errors.js';
 import { sanitizeDeep } from './utils/sanitize-text.js';
 
 export { PAYMENT_OPTIONS } from '@offering-protocol/core';
@@ -96,6 +97,34 @@ export interface IOdpResource {
   withServiceTransport(options: OdpServiceTransportOptions): IOdpResource;
 }
 
+const networkCodes = new Set([
+  'ECONNREFUSED',
+  'ECONNRESET',
+  'EHOSTUNREACH',
+  'ENETUNREACH',
+  'ENOTFOUND',
+  'EAI_AGAIN',
+  'ETIMEDOUT',
+  'UND_ERR_CONNECT_TIMEOUT',
+  'UND_ERR_HEADERS_TIMEOUT',
+  'UND_ERR_SOCKET',
+]);
+
+function discoveryTransport(transport: typeof globalThis.fetch): typeof globalThis.fetch {
+  return async (input, init) => {
+    try {
+      return await transport(input, init);
+    } catch (error) {
+      // Error.cause is non-enumerable and is lost when discovery events are sanitized.
+      const cause = error instanceof TypeError ? error.cause : undefined;
+      if (cause instanceof Error && 'code' in cause && typeof cause.code === 'string' && networkCodes.has(cause.code)) {
+        throw new InflowTransportError('The Service request could not be completed.');
+      }
+      throw error;
+    }
+  };
+}
+
 export class OdpResource implements IOdpResource {
   readonly environment: InflowEnvironment;
   private readonly directory: DirectoryClient;
@@ -116,6 +145,7 @@ export class OdpResource implements IOdpResource {
     this.inspectionTransport = serviceOptions?.inspectionTransport ?? transport;
     this.serviceCachePartition = serviceOptions?.cachePartition;
     this.directory = createDirectoryClient({ environment, transport });
+    const catalogTransport = discoveryTransport(this.serviceTransport);
     this.agent = createOdpAgent({
       environment,
       directoryTransport: transport,
@@ -123,7 +153,7 @@ export class OdpResource implements IOdpResource {
         createOdpServiceClient({
           inspectionTransport: this.inspectionTransport,
           serviceUrl: service.service_origin,
-          transport: this.serviceTransport,
+          transport: catalogTransport,
           ...(this.serviceCachePartition === undefined ? {} : { cachePartition: this.serviceCachePartition }),
         }),
     });
