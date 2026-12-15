@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { enrollOptions, fetchOptions, grantOptions, inspectOptions } from '../../src/commands/aep/schema.js';
 import { enrollOutput, grantOutput, statusOutput } from '../../src/commands/aep/schema.js';
 import { directorySearchOutput } from '../../src/commands/directory/schema.js';
+import { runOfferingCapabilities } from '../../src/commands/odp/offerings.js';
 import {
   capabilitiesOutput,
   collectionPageOutput,
@@ -44,17 +45,14 @@ describe('Incur schema direction', () => {
     };
     const transport: typeof globalThis.fetch = () =>
       Promise.resolve(Response.json(document, { headers: { 'content-type': 'application/odp+json' } }));
-    const client = new OdpResource('production', transport).service({ serviceUrl: 'https://catalog.example' });
+    const resource = new OdpResource('production', transport);
+    const client = resource.service({ serviceUrl: 'https://catalog.example' });
     const inspection = await client.inspect();
     expect(inspection.document.http).toEqual(document.http);
-    const catalog = await client.getOfferingSearchCapabilities();
-    expect(catalog.filters.get('weight')?.unit).toEqual(unit);
-    const capabilities = {
-      service_origin: inspection.serviceOrigin,
-      filters: [...catalog.filters.values()],
-      sorts: [...catalog.sorts.values()],
-      issues: catalog.issues,
-    };
+    const capabilities = await runOfferingCapabilities(resource, inspection.serviceOrigin);
+    const weight = capabilities.filters.find((filter) => filter.id === 'weight');
+    expect(weight?.unit).toEqual(unit);
+    expect(weight?.refinable).toBe(false);
     for (const [schema, result] of [
       [inspectionOutput, inspection],
       [capabilitiesOutput, capabilities],
@@ -99,7 +97,12 @@ describe('Incur schema direction', () => {
     [
       'federated result without Service metadata',
       discoveryOutput,
-      { items: [{ offering: { id: 'one', name: 'One' } }] },
+      { items: [{ offering: { id: 'one', name: 'One' } }], issues: [] },
+    ],
+    [
+      'discovery issue without a Service origin',
+      discoveryOutput,
+      { items: [], issues: [{ code: 'ODP_DISCOVERY_FAILED', message: 'Failed', retryable: false }] },
     ],
     ['sent OpenAPI response without HTTP status', callOutput, { outcome: 'http-error', sent: true }],
   ] as const)('MCP rejects %s', async (_name, schema, value) => {

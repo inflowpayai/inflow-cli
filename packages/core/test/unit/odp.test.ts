@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createTapFetch, Inflow } from '../../src/index.js';
+import { createTapFetch, Inflow, TapSigningError } from '../../src/index.js';
 import type { DirectoryServiceFilters, ICliCapabilitiesResource, ITapResource } from '../../src/index.js';
 
 const serviceDocument = {
@@ -22,7 +22,7 @@ describe('Inflow.odp', () => {
     async (cachePartition) => {
       const directoryRequests: Request[] = [];
       const serviceRequests: Request[] = [];
-      const services = ['catalog', 'offline'].map((name) => ({
+      const services = ['catalog', 'offline', 'reset', 'invalid', 'signing'].map((name) => ({
         ...serviceDocument,
         service_id: name,
         service_origin: `https://${name}.example`,
@@ -40,8 +40,16 @@ describe('Inflow.odp', () => {
       const catalogTransport: typeof globalThis.fetch = (input, init) => {
         const request = new Request(input, init);
         serviceRequests.push(request);
+        const host = new URL(request.url).hostname;
+        if (host === 'reset.example') {
+          const cause = Object.assign(new Error('private connection details'), { code: 'ECONNRESET' });
+          return Promise.reject(new TypeError('private failure', { cause }));
+        }
+        if (host === 'signing.example')
+          return Promise.reject(new TapSigningError(new Error('private signing failure')));
+        if (host === 'invalid.example') return Promise.reject(new TypeError('invalid request'));
         return Promise.resolve(
-          new URL(request.url).hostname === 'offline.example'
+          host === 'offline.example'
             ? Response.json({ title: 'Unavailable' }, { status: 503 })
             : Response.json(
                 { odp_version: '1.0', items: [{ id: 'gpu', name: '\u001b[31mGPU\u001b[0m' }] },
@@ -55,15 +63,32 @@ describe('Inflow.odp', () => {
         ...(cachePartition === undefined ? {} : { cachePartition }),
       });
       const results = [];
-      for await (const result of resource.searchOfferingsAcrossServices({ maxServices: 2, concurrency: 1 }))
+      for await (const result of resource.searchOfferingsAcrossServices({
+        maxServices: services.length,
+        concurrency: 1,
+      }))
         results.push(result);
-      expect(results).toHaveLength(2);
+      expect(results).toHaveLength(services.length);
       expect(results[0], JSON.stringify(results)).toMatchObject({
         type: 'offering',
         service: { service_id: 'catalog' },
         offering: { id: 'gpu', name: 'GPU' },
       });
       expect(results[1]).toMatchObject({ type: 'issue', service: { service_id: 'offline' } });
+      expect(results[2]).toMatchObject({
+        type: 'issue',
+        service: { service_id: 'reset' },
+        issue: { cause: { name: 'InflowTransportError', code: 'transport_error' } },
+      });
+      expect(JSON.stringify(results[2])).not.toContain('private');
+      expect(results[3]).toMatchObject({ type: 'issue', service: { service_id: 'invalid' } });
+      expect(JSON.stringify(results[3])).not.toContain('transport_error');
+      expect(results[4]).toMatchObject({
+        type: 'issue',
+        service: { service_id: 'signing' },
+        issue: { cause: { name: 'TapSigningError' } },
+      });
+      expect(JSON.stringify(results[4])).not.toContain('private');
       expect(directoryRequests).toHaveLength(1);
       expect(new URL(directoryRequests[0]?.url ?? '').hostname).toBe('directory.offeringprotocol.org');
       expect(serviceRequests.map((request) => new URL(request.url).pathname)).toContain('/odp/offerings');

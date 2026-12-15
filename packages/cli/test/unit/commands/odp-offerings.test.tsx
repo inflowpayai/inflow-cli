@@ -1,3 +1,4 @@
+import { Inflow } from '@inflowpayai/inflow-core';
 import type {
   DirectoryService,
   FederatedDiscoveryEvent,
@@ -52,6 +53,7 @@ const listCollectionOfferingsOperation = {
 const operations = [
   { authentication: 'not-required', name: 'get-offering' },
   listCollectionOfferingsOperation,
+  { authentication: 'not-required', name: 'get-collection' },
   { authentication: 'not-required', name: 'list-offerings' },
   { authentication: 'not-required', name: 'search-offerings' },
 ] satisfies ServiceInspection['capabilities']['operations'];
@@ -74,7 +76,17 @@ const inspection: ServiceInspection = {
 };
 const searchCapabilities = {
   filters: new Map([
-    ['memory', { description: 'GPU memory', id: 'memory', operators: ['gte'], title: 'Memory', type: 'number' }],
+    [
+      'memory',
+      {
+        description: 'GPU memory',
+        id: 'memory',
+        operators: ['eq', 'gte'],
+        refinable: true,
+        title: 'Memory',
+        type: 'number',
+      },
+    ],
   ]),
   issues: [],
   sorts: new Map([
@@ -186,6 +198,7 @@ describe('ODP Offering commands', () => {
     );
     try {
       expect(view.lastFrame()).toContain('Memory');
+      expect(view.lastFrame()).toContain('Yes');
       expect(view.lastFrame()).toContain('None');
     } finally {
       view.unmount();
@@ -198,6 +211,7 @@ describe('ODP Offering commands', () => {
       limit: 7,
       filters: [{ id: 'memory', operator: 'gte', value: 16 }],
     });
+    expect(service.getOfferingSearchCapabilities).not.toHaveBeenCalled();
     expect(service.searchOfferings).toHaveBeenCalledWith({
       filters: [{ id: 'memory', operator: 'gte', value: 16 }],
       limit: 7,
@@ -207,7 +221,7 @@ describe('ODP Offering commands', () => {
   });
 
   it('renders empty discovery and Offerings without descriptions without inventing values', () => {
-    const empty = render(<DiscoveryView items={[]} />);
+    const empty = render(<DiscoveryView issues={[]} items={[]} />);
     const minimal = render(
       <OfferingsView command="list" service="https://compute.example" offerings={[{ id: 'one', name: 'One' }]} />,
     );
@@ -225,17 +239,27 @@ describe('ODP Offering commands', () => {
     const descriptor = Object.getOwnPropertyDescriptor(process.stdout, 'isTTY');
     Object.defineProperty(process.stdout, 'isTTY', { configurable: true, value: true });
     const rendered = vi.spyOn(renderer, 'renderInkUntilExit').mockResolvedValue(undefined);
-    const { resource } = offeringResource();
-    try {
-      await createOfferingsCli(resource).serve(
-        command === 'list' ? [command, 'https://compute.example'] : [command, 'https://compute.example', 'gpu-a100'],
-        { exit: vi.fn(), stdout: vi.fn() },
+    const { resource, service } = offeringResource();
+    const args = [command, 'https://compute.example'];
+    if (command !== 'list') args.push('gpu-a100');
+    if (command === 'search') {
+      args.push('--refinement', 'memory');
+      service.searchOfferings.mockReturnValue(
+        sequence({
+          odp_version: '1.0',
+          items: [offering],
+          refinements: [{ filter_id: 'memory', values: [{ value: 80, count: 2 }] }],
+        }),
       );
+    }
+    try {
+      await createOfferingsCli(resource).serve(args, { exit: vi.fn(), stdout: vi.fn() });
       expect(rendered).toHaveBeenCalledOnce();
       const element = rendered.mock.calls[0]?.[0];
       if (element === undefined) throw new Error('Missing Offering view');
       const view = render(element);
       expect(view.lastFrame()).toContain('A100 GPU');
+      if (command === 'search') expect(view.lastFrame()).toContain('80: 2');
       view.unmount();
     } finally {
       rendered.mockRestore();
@@ -465,6 +489,7 @@ describe('ODP Offering commands', () => {
       sort: 'price-lowest',
     });
 
+    expect(service.getOfferingSearchCapabilities).toHaveBeenCalledWith('compute');
     expect(service.searchOfferings).toHaveBeenCalledWith({
       collection_id: 'compute',
       filters: [{ id: 'memory', operator: 'gte', value: 80 }],
@@ -496,7 +521,16 @@ describe('ODP Offering commands', () => {
     await expect(
       __testing.runOfferingCapabilities(resource, 'https://compute.example', 'compute', 'en'),
     ).resolves.toEqual({
-      filters: [{ description: 'GPU memory', id: 'memory', operators: ['gte'], title: 'Memory', type: 'number' }],
+      filters: [
+        {
+          description: 'GPU memory',
+          id: 'memory',
+          operators: ['eq', 'gte'],
+          refinable: true,
+          title: 'Memory',
+          type: 'number',
+        },
+      ],
       issues: [],
       service_origin: 'https://compute.example',
       sorts: [{ description: 'Lowest price', filters: [], id: 'price-lowest', keys: [], title: 'Lowest price' }],
@@ -551,7 +585,7 @@ describe('ODP Offering commands', () => {
     expect(service.getOffering).toHaveBeenCalledWith('gpu-a100', { representation: 'full' });
   });
 
-  it('discovers across selected Services and silently drops issue events', async () => {
+  it('preserves discovery constraints and reports unclassified failures safely', async () => {
     const service = directoryService;
     const searchOfferingsAcrossServices = vi.fn(() =>
       events([
@@ -578,7 +612,17 @@ describe('ODP Offering commands', () => {
       sort: undefined,
     });
 
-    expect(result).toEqual({ items: [{ offering, service }] });
+    expect(result).toEqual({
+      items: [{ offering, service }],
+      issues: [
+        {
+          service_origin: service.service_origin,
+          code: 'ODP_DISCOVERY_FAILED',
+          message: 'Discovery failed. Inspect this Service directly.',
+          retryable: false,
+        },
+      ],
+    });
     expect(searchOfferingsAcrossServices).toHaveBeenCalledWith({
       concurrency: 4,
       maxOfferingsPerService: 5,
@@ -697,7 +741,9 @@ describe('ODP Offering commands', () => {
     expect(details).toContain('Available Actions');
     expect(details).toContain('Action ID');
     expect(details).toContain('https://compute.example/actions/purchase');
-    const discovery = render(<DiscoveryView items={[{ offering, service: directoryService }]} />).lastFrame();
+    const discovery = render(
+      <DiscoveryView issues={[]} items={[{ offering, service: directoryService }]} />,
+    ).lastFrame();
     expect(discovery).toContain('Compute');
     expect(discovery).toContain('https://compute.example');
   });
@@ -711,6 +757,7 @@ describe('ODP Offering commands', () => {
               description: 'GPU memory',
               id: 'memory',
               operators: ['gte'],
+              refinable: false,
               title: 'Memory',
               type: 'number',
               unit: { code: 'GiBy', system: 'ucum' },
@@ -733,6 +780,8 @@ describe('ODP Offering commands', () => {
 
     expect(capabilities).toContain('Filters');
     expect(capabilities).toContain('GiBy');
+    expect(capabilities).toContain('Refinable');
+    expect(capabilities).toContain('No');
     expect(capabilities).toContain('Sorts');
     expect(capabilities).toContain('memory descending');
     expect(capabilities).toContain('Issues');
@@ -810,5 +859,168 @@ describe('ODP Offering commands', () => {
     expect(exit).toHaveBeenCalledWith(1);
     expect(output.join('')).toContain(code);
     expect(output.join('')).not.toContain('private Offering failure');
+  });
+});
+
+const booleanFilter = {
+  id: 'x402',
+  title: 'Payment',
+  description: 'Supports x402',
+  type: 'boolean',
+  operators: ['eq'],
+};
+const counts = [
+  {
+    filter_id: 'readonly',
+    values: [
+      { value: true, count: 3, count_relation: 'lower_bound' },
+      { value: false, count: 0 },
+    ],
+  },
+] satisfies OfferingPage<TerseOffering>['refinements'];
+
+function refinementFixture(collection: 'inline' | 'linked' | 'unavailable' = 'inline') {
+  const headers = { 'content-type': 'application/odp+json' };
+  const document = {
+    ...inspection.document,
+    operations:
+      collection === 'unavailable'
+        ? operations.filter(({ name }) => name !== 'get-collection')
+        : [...operations, { name: 'list-collections', authentication: 'not-required' }],
+    search_capabilities: {
+      filters: { inline: [booleanFilter, { ...booleanFilter, id: 'readonly', refinable: true }] },
+    },
+  };
+  const transport = vi.fn<typeof fetch>(async (input, init) => {
+    const request = new Request(input, init);
+    const path = new URL(request.url).pathname;
+    if (path === '/odp/collections/compute') {
+      const filters =
+        collection === 'linked' ? { linked: { href: '/filters' } } : { inline: [{ ...booleanFilter, id: 'gpu' }] };
+      return Response.json(
+        { odp_version: '1.0', id: 'compute', name: 'Compute', search_capabilities: { filters } },
+        { headers },
+      );
+    }
+    if (collection === 'linked') return Response.json({ title: 'private provider failure' }, { status: 503 });
+    const page = { odp_version: '1.0', items: [] };
+    if (!(await request.text()).includes('refinements')) return Response.json(page, { headers });
+    const refinements =
+      collection === 'unavailable' ? [{ filter_id: 'gpu', values: [{ value: true, count: 1 }] }] : counts;
+    return Response.json({ ...page, refinements }, { headers });
+  });
+  const resource = new Inflow({ apiKey: 'fixture' }).odp.withServiceTransport({
+    inspectionTransport: () => Promise.resolve(Response.json(document, { headers })),
+    transport,
+  });
+  async function run(...args: string[]) {
+    const exit = vi.fn();
+    const output: string[] = [];
+    await createOfferingsCli(resource).serve([...args, '--format', 'json'], {
+      exit,
+      stdout: (chunk) => output.push(chunk),
+    });
+    return { exit, output: output.join('') };
+  }
+  return { run, transport };
+}
+
+describe('direct Offering refinement counts', () => {
+  const url = 'https://compute.example';
+  it('reports effective support and keeps ordinary equality filters usable', async () => {
+    const { run, transport } = refinementFixture();
+    const { output } = await run('capabilities', url);
+    expect(capabilitiesOutput.parse(JSON.parse(output)).filters).toMatchObject([
+      { id: 'x402', refinable: false },
+      { id: 'readonly', refinable: true },
+    ]);
+    const result = await run('search', url, '--filter', JSON.stringify({ id: 'x402', operator: 'eq', value: true }));
+    expect(offeringPageOutput.parse(JSON.parse(result.output)).items).toEqual([]);
+    expect(transport).toHaveBeenCalledTimes(1);
+  });
+
+  it('identifies only unsupported IDs before submitting a mixed search', async () => {
+    const { run, transport } = refinementFixture();
+    const { output, exit } = await run(
+      'search',
+      url,
+      'gpu',
+      '--refinement',
+      'readonly',
+      '--refinement',
+      'x402',
+      '--refinement',
+      'unknown',
+    );
+    expect(output).toContain('ODP_REFINEMENT_UNSUPPORTED');
+    expect(output).toContain('x402');
+    expect(output).toContain('unknown');
+    expect(output).not.toContain('readonly');
+    expect(output).toContain('--filter');
+    expect(exit).toHaveBeenCalledWith(2);
+    expect(transport).not.toHaveBeenCalled();
+  });
+
+  it('shows exact and lower-bound counts even on an empty page', async () => {
+    const { run } = refinementFixture();
+    const { output } = await run('search', url, 'gpu', '--refinement', 'readonly');
+    const page = offeringPageOutput.parse(JSON.parse(output));
+    expect(page.refinements).toEqual(counts);
+    const view = render(
+      <OfferingsView command="search" service={url} offerings={[]} refinements={counts} />,
+    ).lastFrame();
+    expect(view).toContain('readonly');
+    expect(view).toContain('true: at least 3');
+    expect(view).toContain('false: 0');
+  });
+
+  it('rejects a non-refinable Collection filter before search', async () => {
+    const { run, transport } = refinementFixture();
+    const { output, exit } = await run('search', url, 'compute', '--collection-id', 'compute', '--refinement', 'gpu');
+    expect(output).toContain('ODP_REFINEMENT_UNSUPPORTED');
+    expect(output).toContain('gpu');
+    expect(exit).toHaveBeenCalledWith(2);
+    expect(transport).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps transport errors separate from invalid input', async () => {
+    const { run, transport } = refinementFixture();
+    transport.mockRejectedValue(new TypeError('private transport failure'));
+    const { output, exit } = await run('search', url, 'gpu', '--refinement', 'readonly');
+    expect(output).toContain('ODP_OFFERING_SEARCH_FAILED');
+    expect(output).not.toContain('private transport failure');
+    expect(exit).toHaveBeenCalledWith(1);
+  });
+
+  it('rejects a known Service filter even when a linked Collection source fails', async () => {
+    const { run, transport } = refinementFixture('linked');
+    const { output, exit } = await run('search', url, 'gpu', '--collection-id', 'compute', '--refinement', 'x402');
+    expect(output).toContain('ODP_REFINEMENT_UNSUPPORTED');
+    expect(output).toContain('x402');
+    expect(output).toContain('--refinement');
+    expect(output).toContain('--filter');
+    expect(exit).toHaveBeenCalledWith(2);
+    expect(transport.mock.calls.map(([input, init]) => new Request(input, init).method)).toEqual(['GET', 'GET']);
+  });
+
+  it('keeps scoped search available without get-collection', async () => {
+    const { run, transport } = refinementFixture('unavailable');
+    const { output } = await run('search', url, 'gpu', '--collection-id', 'compute', '--refinement', 'gpu');
+    expect(offeringPageOutput.parse(JSON.parse(output)).refinements).toMatchObject([{ filter_id: 'gpu' }]);
+    expect(transport).toHaveBeenCalledTimes(1);
+    const request = transport.mock.calls[0];
+    if (!request) throw new Error('Missing search request');
+    expect(await new Request(...request).json()).toMatchObject({ collection_id: 'compute', refinements: ['gpu'] });
+  });
+
+  it('preserves a search failure after a linked filter read fails', async () => {
+    const { run, transport } = refinementFixture('linked');
+    const { output, exit } = await run('search', url, 'gpu', '--collection-id', 'compute', '--refinement', 'gpu');
+    expect(output).toContain('ODP_SERVICE_HTTP_ERROR');
+    expect(output).not.toContain('private provider failure');
+    expect(exit).toHaveBeenCalledWith(1);
+    expect(
+      transport.mock.calls.map(([input]) => new URL(input instanceof Request ? input.url : input).pathname),
+    ).toEqual(['/odp/collections/compute', '/filters', '/odp/offerings/search']);
   });
 });

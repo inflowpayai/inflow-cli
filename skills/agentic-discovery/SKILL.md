@@ -274,8 +274,9 @@ inflow odp offerings discover a100 \
 ```
 
 Without an explicit directory operation filter, aggregate discovery derives the required list or search operation from
-the Offering request. It omits Services that fail or cannot execute that operation. Use a direct per-Service command when
-the reason for a specific Service failure is needed.
+the Offering request. Check `issues` alongside `items` even on exit 0. Report incomplete discovery when any Service
+failed, including when no matches were returned. Use the affected `service_origin` and issue guidance to follow up.
+Keep the requested constraints when retrying.
 
 ## Resolve Actions without invoking them
 

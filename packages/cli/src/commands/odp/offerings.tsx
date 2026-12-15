@@ -7,12 +7,11 @@ import {
   type OfferingDetails,
   type OfferingPage,
   type OfferingSearchOptions,
-  type ResolvedSortDefinition,
   type SearchCapabilityCatalog,
   type ServiceInspection,
   type TerseOffering,
 } from '@inflowpayai/inflow-core';
-import { Cli } from 'incur';
+import { Cli, type z } from 'incur';
 import { Box, Text } from 'ink';
 import React from 'react';
 import { odpServiceFailure, requireServiceOperation } from './service.js';
@@ -45,6 +44,7 @@ import {
   formatPrice,
   listed,
   pricePreviewDetails,
+  record,
   ResourceImages,
   shellQuote,
   summarize,
@@ -96,12 +96,7 @@ interface OfferingPageInput {
   sort: string | undefined;
 }
 
-export interface OfferingCapabilitiesResult {
-  filters: FilterDefinition[];
-  issues: SearchCapabilityCatalog['issues'];
-  service_origin: string;
-  sorts: ResolvedSortDefinition[];
-}
+export type OfferingCapabilitiesResult = Awaited<ReturnType<typeof runOfferingCapabilities>>;
 
 export type OfferingPageResult = OfferingPage<TerseOffering> & { service_origin: string };
 export type OfferingResult = { offering: OfferingDetails; service_origin: string };
@@ -232,13 +227,30 @@ export async function runOfferingSearch(
       );
       return { ...page, service_origin: serviceOrigin(input.service) };
     }
-    await requireServiceOperation(service, 'search-offerings', {
+    const operations = await requireServiceOperation(service, 'search-offerings', {
       command:
         input.collectionId === undefined
           ? 'inflow odp offerings list <service>'
           : 'inflow odp offerings list <service> --collection-id <collection-id>',
       operation: input.collectionId === undefined ? 'list-offerings' : 'list-collection-offerings',
     });
+    if (input.refinements.length > 0) {
+      const canResolveScope = input.collectionId === undefined || operations.includes('get-collection');
+      const { filters, issues } = await service.getOfferingSearchCapabilities(
+        canResolveScope ? input.collectionId : undefined,
+      );
+      const rejectUnknown = canResolveScope && filters.size > 0 && !issues.some((issue) => issue.kind === 'filters');
+      const unsupported = input.refinements.filter((id) => {
+        const filter = filters.get(id);
+        return filter === undefined ? rejectUnknown : filter.refinable !== true;
+      });
+      if (unsupported.length > 0) {
+        return inputFailure(
+          'ODP_REFINEMENT_UNSUPPORTED',
+          `Unsupported refinement counts for ${unsupported.map((id) => JSON.stringify(id)).join(', ')}. Remove the corresponding --refinement options or use a supported --filter instead.`,
+        );
+      }
+    }
     const page = await firstPage(
       service.searchOfferings({
         ...(input.collectionId === undefined ? {} : { collection_id: input.collectionId }),
@@ -258,19 +270,23 @@ export async function runOfferingSearch(
   }
 }
 
+function resolvedFilter(filter: FilterDefinition) {
+  return { ...filter, refinable: filter.refinable === true };
+}
+
 export async function runOfferingCapabilities(
   resource: OfferingResource,
   service: string,
   collectionId?: string,
   language?: string,
-): Promise<OfferingCapabilitiesResult> {
+) {
   try {
     const catalog = await client(resource, service, language).getOfferingSearchCapabilities(collectionId);
     return {
-      filters: [...catalog.filters.values()],
+      filters: [...catalog.filters.values()].map(resolvedFilter),
       issues: catalog.issues,
       service_origin: serviceOrigin(service),
-      sorts: [...catalog.sorts.values()],
+      sorts: [...catalog.sorts.values()].map((sort) => ({ ...sort, filters: sort.filters.map(resolvedFilter) })),
     };
   } catch (error) {
     return odpServiceFailure(
@@ -311,10 +327,70 @@ export async function runOfferingGet(
   }
 }
 
+type DiscoveryIssue = z.infer<typeof discoveryOutput>['issues'][number];
+
+function discoveryFailure(cause: unknown): Pick<DiscoveryIssue, 'code' | 'message' | 'retryable'> {
+  const error = record(cause);
+  const name = error?.['name'];
+  const status = error?.['status'];
+  if (
+    name === 'InflowTransportError' ||
+    (name === 'OdpInspectionError' && error?.['code'] === 'http_error' && status === undefined)
+  ) {
+    return {
+      code: 'ODP_DISCOVERY_TRANSPORT_FAILED',
+      message: 'Could not reach the Service. Check connectivity and retry.',
+      retryable: true,
+    };
+  }
+  if (name === 'OdpRequestError' || name === 'OdpInspectionError' || name === 'AepCommandError') {
+    if (status === 401 || status === 403)
+      return {
+        code: 'ODP_DISCOVERY_ACCESS_DENIED',
+        message: 'Check authentication and access to this Service.',
+        retryable: false,
+      };
+    if (status === 400)
+      return {
+        code: 'ODP_DISCOVERY_REQUEST_REJECTED',
+        message: 'Check the requested constraints against the Service capabilities.',
+        retryable: false,
+      };
+    if (status === 404)
+      return {
+        code: 'ODP_DISCOVERY_NOT_FOUND',
+        message: 'Check the Service and requested Collection availability.',
+        retryable: false,
+      };
+    if (status === 429)
+      return {
+        code: 'ODP_DISCOVERY_RATE_LIMITED',
+        message: 'Service rate limit reached. Retry later.',
+        retryable: true,
+      };
+    if (typeof status === 'number' && status >= 500 && status < 600)
+      return {
+        code: 'ODP_DISCOVERY_SERVICE_UNAVAILABLE',
+        message: 'Service unavailable. Retry later.',
+        retryable: true,
+      };
+  }
+  return {
+    code: 'ODP_DISCOVERY_FAILED',
+    message: 'Discovery failed. Inspect this Service directly.',
+    retryable: false,
+  };
+}
+
+interface DiscoveryResult {
+  items: Array<{ service: DirectoryService; offering: TerseOffering }>;
+  issues: DiscoveryIssue[];
+}
+
 export async function runOfferingDiscovery(
   resource: OfferingResource,
   input: DiscoveryInput,
-): Promise<{ items: Array<{ service: DirectoryService; offering: TerseOffering }> }> {
+): Promise<DiscoveryResult> {
   try {
     const operations = input.operations.length === 0 ? [requiredDiscoveryOperation(input)] : input.operations;
     const serviceFilters = {
@@ -341,11 +417,21 @@ export async function runOfferingDiscovery(
       },
       ...(Object.keys(services).length === 0 ? {} : { services }),
     };
-    const items: Array<{ service: DirectoryService; offering: TerseOffering }> = [];
+    const items: DiscoveryResult['items'] = [];
+    const issues: DiscoveryIssue[] = [];
     for await (const event of resource.searchOfferingsAcrossServices(request)) {
-      if (event.type === 'offering') items.push({ offering: event.offering, service: event.service });
+      if (event.type === 'offering') {
+        items.push({ offering: event.offering, service: event.service });
+      } else {
+        const id = event.service['service_id'];
+        issues.push({
+          service_origin: event.service.service_origin,
+          ...(typeof id === 'string' ? { service_id: id } : {}),
+          ...discoveryFailure(event.issue.cause),
+        });
+      }
     }
-    return { items };
+    return { items, issues };
   } catch (error) {
     return odpServiceFailure(
       error,
@@ -395,14 +481,15 @@ export function OfferingsView({
   command,
   next,
   offerings,
+  refinements,
   service,
 }: {
   command: 'list' | 'search';
   next?: string;
   offerings: TerseOffering[];
+  refinements?: OfferingPageResult['refinements'];
   service: string;
 }) {
-  if (offerings.length === 0) return <Text dimColor>No Offerings found.</Text>;
   const rows = offerings.map((offering) => ({
     description: summarize(offering.description ?? '', 64),
     id: offering.id,
@@ -411,8 +498,25 @@ export function OfferingsView({
   }));
   return (
     <Box flexDirection="column">
-      <Text bold>Offerings</Text>
-      <Table columns={OFFERING_COLUMNS} rows={rows} />
+      {rows.length === 0 ? (
+        <Text dimColor>No Offerings found.</Text>
+      ) : (
+        <>
+          <Text bold>Offerings</Text>
+          <Table columns={OFFERING_COLUMNS} rows={rows} />
+        </>
+      )}
+      {refinements?.map(({ filter_id, values }) => (
+        <Box key={filter_id} flexDirection="column">
+          <Text bold>Refinement counts for {filter_id}</Text>
+          {values.map(({ value, count, count_relation }) => (
+            <Text key={JSON.stringify(value)}>
+              {String(value)}: {count_relation === 'lower_bound' ? 'at least ' : ''}
+              {count}
+            </Text>
+          ))}
+        </Box>
+      ))}
       {next === undefined ? null : (
         <Continuation command={`inflow odp offerings ${command} ${shellQuote(service)}`} next={next} />
       )}
@@ -485,8 +589,8 @@ export function OfferingView({ offering, serviceOrigin }: { offering: OfferingDe
   );
 }
 
-export function DiscoveryView({ items }: { items: Array<{ service: DirectoryService; offering: TerseOffering }> }) {
-  if (items.length === 0) return <Text dimColor>No Offerings found.</Text>;
+export function DiscoveryView({ items, issues }: DiscoveryResult) {
+  if (items.length === 0 && issues.length === 0) return <Text dimColor>No Offerings found.</Text>;
   const rows = items.map(({ offering, service }) => ({
     offering: offering.name,
     price: formatPrice(offering.price),
@@ -501,8 +605,25 @@ export function DiscoveryView({ items }: { items: Array<{ service: DirectoryServ
   ];
   return (
     <Box flexDirection="column">
-      <Text bold>Discovered Offerings</Text>
-      <Table columns={columns} rows={rows} />
+      {rows.length > 0 && (
+        <>
+          <Text bold>Discovered Offerings</Text>
+          <Table columns={columns} rows={rows} />
+        </>
+      )}
+      {issues.length > 0 && (
+        <Box flexDirection="column">
+          <Text bold color="yellow">
+            {items.length === 0 ? 'Discovery incomplete. No Offerings returned.' : 'Discovery incomplete'}
+          </Text>
+          {issues.map((issue) => (
+            <Box key={issue.service_id ?? issue.service_origin} flexDirection="column">
+              <Text bold>{issue.service_origin}</Text>
+              <Text>{issue.message}</Text>
+            </Box>
+          ))}
+        </Box>
+      )}
     </Box>
   );
 }
@@ -510,6 +631,7 @@ export function DiscoveryView({ items }: { items: Array<{ service: DirectoryServ
 export function OfferingCapabilitiesView({ result }: { result: OfferingCapabilitiesResult }) {
   const filters = result.filters.map((filter) => ({
     id: filter.id,
+    refinable: filter.refinable ? 'Yes' : 'No',
     operators: filter.operators.join(', '),
     title: filter.title,
     type: filter.type,
@@ -519,6 +641,7 @@ export function OfferingCapabilitiesView({ result }: { result: OfferingCapabilit
     { header: 'ID', cell: (row) => row.id },
     { header: 'Title', cell: (row) => row.title },
     { header: 'Type', cell: (row) => row.type },
+    { header: 'Refinable', cell: (row) => row.refinable },
     { header: 'Operators', cell: (row) => row.operators },
     { header: 'Unit', cell: (row) => row.unit },
   ];
@@ -656,6 +779,7 @@ export function createOfferingsCli(resource: OfferingResource) {
             c,
             <OfferingsView
               command="search"
+              refinements={result.refinements}
               {...(result.next === undefined ? {} : { next: result.next })}
               offerings={result.items}
               service={c.args.service}
@@ -710,7 +834,7 @@ export function createOfferingsCli(resource: OfferingResource) {
             serviceQuery: c.options.serviceQuery,
             sort: c.options.sort,
           }),
-        (result) => present(c, <DiscoveryView items={result.items} />),
+        (result) => present(c, <DiscoveryView {...result} />),
         { code: 'ODP_OFFERING_DISCOVERY_FAILED', message: 'ODP Offering discovery failed.', retryable: false },
       );
     },
