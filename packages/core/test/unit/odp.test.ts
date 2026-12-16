@@ -1,5 +1,13 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createTapFetch, Inflow, TapSigningError } from '../../src/index.js';
+import { createInMemoryOdpCache } from '@offering-protocol/agent';
+import {
+  createTapFetch,
+  Inflow,
+  TapSigningError,
+  DirectoryResponseTooLargeError,
+  OdpResponseTooLargeError,
+  OdpResource,
+} from '../../src/index.js';
 import type { DirectoryServiceFilters, ICliCapabilitiesResource, ITapResource } from '../../src/index.js';
 
 const serviceDocument = {
@@ -99,6 +107,170 @@ describe('Inflow.odp', () => {
       expect(JSON.stringify(results)).not.toContain('\\u001b');
     },
   );
+
+  it('preserves first-page counts, empty Services and scoped errors through the bounded discovery adapter', async () => {
+    const document = {
+      ...serviceDocument,
+      operations: [...serviceDocument.operations, { name: 'search-offerings', authentication: 'not-required' }],
+      search_capabilities: {
+        filters: {
+          inline: [
+            {
+              id: 'readonly',
+              title: 'Read only',
+              description: 'Read only',
+              type: 'boolean',
+              operators: ['eq'],
+              refinable: true,
+            },
+          ],
+        },
+      },
+    };
+    const services = ['first', 'second', 'empty', 'large', 'limited'].map((name) => ({
+      ...document,
+      service_origin: `https://${name}.example`,
+      indexed_at: '2026-09-18T12:00:00Z',
+    }));
+    const headers = { 'content-type': 'application/odp+json' };
+    const requests: Request[] = [];
+    const odp = new OdpResource('production', () =>
+      Promise.resolve(Response.json({ items: services })),
+    ).withServiceTransport({
+      inspectionTransport: () => Promise.resolve(Response.json(document, { headers })),
+      transport: (input, init) => {
+        const request = new Request(input, init);
+        requests.push(request);
+        const { hostname, pathname } = new URL(request.url);
+        if (hostname === 'large.example') return Promise.resolve(new Response(new Uint8Array(524289), { headers }));
+        if (hostname === 'limited.example')
+          return Promise.resolve(
+            new Response(new Uint8Array(16385), {
+              status: 429,
+              headers: { 'content-type': 'application/problem+json' },
+            }),
+          );
+        if (hostname === 'empty.example')
+          return Promise.resolve(Response.json({ odp_version: '1.0', items: [] }, { headers }));
+        if (pathname === '/next')
+          return Promise.resolve(
+            Response.json(
+              {
+                odp_version: '1.0',
+                items: [
+                  { id: 'two', name: 'Two' },
+                  { id: 'three', name: 'Three' },
+                ],
+              },
+              { headers },
+            ),
+          );
+        const first = hostname === 'first.example';
+        return Promise.resolve(
+          Response.json(
+            {
+              odp_version: '1.0',
+              items: [{ id: 'one', name: '\u001b[31mOne\u001b[0m' }],
+              ...(first ? { next: '/next' } : {}),
+              refinements: [{ filter_id: 'readonly', values: [{ value: first, count: first ? 7 : 11 }] }],
+            },
+            { headers },
+          ),
+        );
+      },
+    });
+    const results = [];
+    for await (const event of odp.searchOfferingsByService({
+      maxOfferingsPerService: 2,
+      offerings: { query: 'gpu', refinements: ['readonly'] },
+    }))
+      results.push(event);
+    expect(results).toMatchObject([
+      {
+        type: 'result',
+        service: { service_origin: 'https://first.example' },
+        items: [{ name: 'One' }, { name: 'Two' }],
+        refinements: [{ filter_id: 'readonly', values: [{ value: true, count: 7 }] }],
+      },
+      {
+        type: 'result',
+        service: { service_origin: 'https://second.example' },
+        items: [{ name: 'One' }],
+        refinements: [{ filter_id: 'readonly', values: [{ value: false, count: 11 }] }],
+      },
+      { type: 'result', service: { service_origin: 'https://empty.example' }, items: [], refinements: [] },
+      {
+        type: 'issue',
+        service: { service_origin: 'https://large.example' },
+        issue: { cause: { code: 'response_too_large', name: 'OdpResponseTooLargeError' } },
+      },
+      {
+        type: 'issue',
+        service: { service_origin: 'https://limited.example' },
+        issue: { cause: { status: 429, retryable: true } },
+      },
+    ]);
+    expect(requests.map((r) => r.method + ' ' + new URL(r.url).pathname).sort()).toEqual([
+      'GET /next',
+      ...services.map(() => 'POST /odp/offerings/search'),
+    ]);
+    for (const request of requests)
+      if (request.method === 'POST')
+        expect(await request.json()).toMatchObject({ query: 'gpu', refinements: ['readonly'] });
+  });
+
+  it('exposes typed size failures through the public Directory and Service clients', async () => {
+    const oversized = (mediaType: string) =>
+      Promise.resolve(new Response(null, { headers: { 'content-length': '524289', 'content-type': mediaType } }));
+    const odp = new OdpResource('production', () => oversized('application/json')).withServiceTransport({
+      inspectionTransport: () =>
+        Promise.resolve(Response.json(serviceDocument, { headers: { 'content-type': 'application/odp+json' } })),
+      transport: () => oversized('application/odp+json'),
+    });
+    await expect(odp.searchServices().pages[Symbol.asyncIterator]().next()).rejects.toBeInstanceOf(
+      DirectoryResponseTooLargeError,
+    );
+    await expect(odp.service({ serviceUrl: 'https://compute.example' }).getOffering('gpu')).rejects.toBeInstanceOf(
+      OdpResponseTooLargeError,
+    );
+  });
+
+  it('isolates concurrent and cached reads across access partitions sharing one cache', async () => {
+    const cache = createInMemoryOdpCache();
+    const headers = { 'content-type': 'application/odp+json', 'cache-control': 'private, max-age=120' };
+    const calls: string[] = [];
+    function client(owner: string) {
+      const transport: typeof fetch = (input, init) => {
+        const path = new URL(new Request(input, init).url).pathname;
+        calls.push(owner + path);
+        return Promise.resolve(
+          Response.json(
+            path === '/.well-known/odp'
+              ? { ...serviceDocument, name: owner }
+              : { odp_version: '1.0', id: 'gpu', name: owner },
+            { headers },
+          ),
+        );
+      };
+      return new OdpResource('production', transport)
+        .withServiceTransport({ cachePartition: owner, transport })
+        .service({ serviceUrl: 'https://compute.example', cache });
+    }
+    async function read(owner: string) {
+      const service = client(owner);
+      expect((await service.inspect()).document.name).toBe(owner);
+      expect((await service.getOffering('gpu')).name).toBe(owner);
+    }
+    await Promise.all([read('one'), read('two')]);
+    await read('two');
+    await read('one');
+    expect(calls.sort()).toEqual([
+      'one/.well-known/odp',
+      'one/odp/offerings/gpu',
+      'two/.well-known/odp',
+      'two/odp/offerings/gpu',
+    ]);
+  });
 
   it.each(['production', 'sandbox'] as const)('uses mixed discovery without credentials in %s', async (environment) => {
     const calls: Request[] = [];
