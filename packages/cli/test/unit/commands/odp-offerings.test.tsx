@@ -1,7 +1,7 @@
 import { Inflow } from '@inflowpayai/inflow-core';
 import type {
   DirectoryService,
-  FederatedDiscoveryEvent,
+  ServiceOfferingResult,
   OfferingDetails,
   OfferingPage,
   SearchCapabilityCatalog,
@@ -119,14 +119,16 @@ function offeringResource() {
   };
   return {
     resource: {
-      searchOfferingsAcrossServices: vi.fn(() => events([{ offering, service: directoryService, type: 'offering' }])),
+      searchOfferingsByService: vi.fn(() =>
+        events([{ items: [offering], refinements: [], service: directoryService, type: 'result' }]),
+      ),
       service: vi.fn(() => service),
     },
     service,
   };
 }
 
-function events(values: FederatedDiscoveryEvent[]): AsyncIterable<FederatedDiscoveryEvent> {
+function events(values: ServiceOfferingResult[]): AsyncIterable<ServiceOfferingResult> {
   return {
     async *[Symbol.asyncIterator]() {
       await Promise.resolve();
@@ -146,7 +148,7 @@ function failingSequence() {
   };
 }
 
-function failingEvents(): AsyncIterable<FederatedDiscoveryEvent> {
+function failingEvents(): AsyncIterable<ServiceOfferingResult> {
   return {
     async *[Symbol.asyncIterator]() {
       await Promise.resolve();
@@ -221,7 +223,7 @@ describe('ODP Offering commands', () => {
   });
 
   it('renders empty discovery and Offerings without descriptions without inventing values', () => {
-    const empty = render(<DiscoveryView issues={[]} items={[]} />);
+    const empty = render(<DiscoveryView refinements={[]} issues={[]} items={[]} />);
     const minimal = render(
       <OfferingsView command="list" service="https://compute.example" offerings={[{ id: 'one', name: 'One' }]} />,
     );
@@ -374,7 +376,7 @@ describe('ODP Offering commands', () => {
       filters: 'filters' in overrides ? [...overrides.filters] : [],
       refinements: 'refinements' in overrides ? [...overrides.refinements] : [],
     });
-    expect(resource.searchOfferingsAcrossServices).toHaveBeenCalledWith({
+    expect(resource.searchOfferingsByService).toHaveBeenCalledWith({
       offerings: {
         ...('query' in overrides ? { query: overrides.query } : {}),
         ...('filters' in overrides ? { filters: overrides.filters } : {}),
@@ -587,13 +589,13 @@ describe('ODP Offering commands', () => {
 
   it('preserves discovery constraints and reports unclassified failures safely', async () => {
     const service = directoryService;
-    const searchOfferingsAcrossServices = vi.fn(() =>
+    const searchOfferingsByService = vi.fn(() =>
       events([
-        { offering, service, type: 'offering' },
+        { items: [offering], refinements: [], service, type: 'result' },
         { issue: { cause: new Error('offline'), message: 'offline' }, service, type: 'issue' },
       ]),
     );
-    const resource = { searchOfferingsAcrossServices, service: vi.fn() };
+    const resource = { searchOfferingsByService, service: vi.fn() };
 
     const result = await __testing.runOfferingDiscovery(resource, {
       collectionId: undefined,
@@ -614,6 +616,7 @@ describe('ODP Offering commands', () => {
 
     expect(result).toEqual({
       items: [{ offering, service }],
+      refinements: [],
       issues: [
         {
           service_origin: service.service_origin,
@@ -623,7 +626,7 @@ describe('ODP Offering commands', () => {
         },
       ],
     });
-    expect(searchOfferingsAcrossServices).toHaveBeenCalledWith({
+    expect(searchOfferingsByService).toHaveBeenCalledWith({
       concurrency: 4,
       maxOfferingsPerService: 5,
       maxServices: 10,
@@ -670,7 +673,7 @@ describe('ODP Offering commands', () => {
       sort: undefined,
     });
 
-    expect(resource.searchOfferingsAcrossServices).toHaveBeenCalledWith({
+    expect(resource.searchOfferingsByService).toHaveBeenCalledWith({
       offerings: { collection_id: 'compute' },
       services: { filters: { operations: [{ name: 'list-collection-offerings' }] } },
     });
@@ -742,7 +745,7 @@ describe('ODP Offering commands', () => {
     expect(details).toContain('Action ID');
     expect(details).toContain('https://compute.example/actions/purchase');
     const discovery = render(
-      <DiscoveryView issues={[]} items={[{ offering, service: directoryService }]} />,
+      <DiscoveryView refinements={[]} issues={[]} items={[{ offering, service: directoryService }]} />,
     ).lastFrame();
     expect(discovery).toContain('Compute');
     expect(discovery).toContain('https://compute.example');
@@ -845,7 +848,7 @@ describe('ODP Offering commands', () => {
       searchOfferings: vi.fn(() => failure),
     };
     const resource = {
-      searchOfferingsAcrossServices: vi.fn(() => failingEvents()),
+      searchOfferingsByService: vi.fn(() => failingEvents()),
       service: vi.fn(() => service),
     };
 

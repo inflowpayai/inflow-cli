@@ -97,12 +97,17 @@ describe('Incur schema direction', () => {
     [
       'federated result without Service metadata',
       discoveryOutput,
-      { items: [{ offering: { id: 'one', name: 'One' } }], issues: [] },
+      { refinements: [], items: [{ offering: { id: 'one', name: 'One' } }], issues: [] },
+    ],
+    [
+      'discovery refinement without Service metadata',
+      discoveryOutput,
+      { refinements: [{ filter_id: 'memory', values: [{ value: 80, count: 12 }] }], items: [], issues: [] },
     ],
     [
       'discovery issue without a Service origin',
       discoveryOutput,
-      { items: [], issues: [{ code: 'ODP_DISCOVERY_FAILED', message: 'Failed', retryable: false }] },
+      { refinements: [], items: [], issues: [{ code: 'ODP_DISCOVERY_FAILED', message: 'Failed', retryable: false }] },
     ],
     ['sent OpenAPI response without HTTP status', callOutput, { outcome: 'http-error', sent: true }],
   ] as const)('MCP rejects %s', async (_name, schema, value) => {
