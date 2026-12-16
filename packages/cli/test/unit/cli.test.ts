@@ -804,6 +804,47 @@ describe.skipIf(!existsSync(DIST_CLI))(
       expect(depositAddressesList?.description).toBe("List the authenticated user's configured deposit addresses");
     });
 
+    it('documents conditional inputs and canonical flags in scoped Offering manifests', async () => {
+      const path = ['odp', 'offerings', 'search'];
+      const help = await run([...path, '--help'], { env: TEST_ENV });
+      const schema = await run([...path, '--schema', '--format', 'json'], { env: TEST_ENV });
+      const full = await run([...path, '--llms-full', '--format=md'], { env: TEST_ENV });
+      for (const result of [help, schema, full]) expect(result.exitCode, result.stderr).toBe(0);
+      expect(help.stdout).toContain('--collection-id');
+      expect(help.stdout).toContain('Supply a query or --filter');
+      const input: unknown = JSON.parse(schema.stdout);
+      expect(input).toMatchObject({
+        args: { required: ['service'] },
+        options: { properties: { collectionId: { type: 'string' }, filter: { default: [] } } },
+      });
+      expect(input).not.toHaveProperty('options.required');
+      expect(full.stdout).toContain('# inflow odp offerings search');
+      expect(full.stdout).not.toContain('inflow odp offerings discover');
+      expect(full.stdout).toContain('| `service` | `string` | yes |');
+      expect(full.stdout).toContain('| `query` | `string` | no | Supply a query or --filter');
+      expect(full.stdout).toContain('| `--collection-id` | `string` | no |');
+      expect(full.stdout).toContain('| `--filter` | `array` | no | `[]` |');
+      expect(full.stdout).not.toContain('--collectionId');
+    });
+
+    it('documents nested discovery outputs and distinguishes Service selection, counts and resolution', async () => {
+      const { exitCode, stdout, stderr } = await run(['--llms-full'], { env: TEST_ENV });
+      expect(exitCode, stderr).toBe(0);
+      expect(stdout).not.toContain('| Flag | Type | Default |');
+      expect(stdout).not.toMatch(/^\| `--[^`]*[A-Z]/m);
+      expect(stdout).toContain('Names only. Use directory search');
+      expect(stdout).toContain('Directory facets count indexed matches');
+      expect(stdout).toContain('facets.keywords[].count');
+      expect(stdout).toContain('| `--service-query` | `string` | no |');
+      expect(stdout).toContain('First-page counts grouped by Service and filter');
+      expect(stdout).toContain('refinements[].values[].count_relation');
+      expect(stdout).toContain('Filter value as a string, boolean or number');
+      expect(stdout).toContain('issues[].retryable');
+      expect(stdout).toContain('Check these Service failures even on exit 0');
+      expect(stdout).toContain('The Action has not been executed');
+      expect(stdout).toContain('| `--force` | `boolean` | no | `false` | Must be true');
+    });
+
     it('--llms manifest contains the ODP command descriptions', async () => {
       const { exitCode, stdout } = await run(['--llms', '--format', 'json'], {
         env: { ...TEST_ENV, NO_UPDATE_NOTIFIER: '1' },

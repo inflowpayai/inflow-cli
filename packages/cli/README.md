@@ -405,6 +405,18 @@ choices; `OPENAPI_SERVER_INVALID` identifies invalid selections/addresses; `OPEN
 unsupported construction. Discovery and operation-selection errors retain their existing codes. Both human and agent
 modes report the error without prompting, sending the operation, enrolling, or paying.
 
+## Generated command reference
+
+`inflow --llms` lists commands. Use `inflow odp offerings search --llms-full` for a single command or
+`inflow odp --llms-full` for a group. The Markdown Options table uses the flag spelling from `--help`. Required means
+the input schema always requires the option. Check descriptions for conditional rules. For example, an initial Offering
+search needs a query or `--filter`, and `vault reset` requires explicit `--force` confirmation to proceed even though
+the option defaults to false.
+
+Use `inflow odp offerings search --schema --format json` for the command schema or `inflow --llms-full --format json`
+for the full manifest. Structured option keys retain their schema spelling, such as `collectionId` for
+`--collection-id`.
+
 ## `odp`
 
 ODP discovery has two stages. The canonical directory finds Services and indexed Collections from their metadata;

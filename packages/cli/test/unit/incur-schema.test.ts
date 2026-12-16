@@ -1,4 +1,5 @@
 import { Cli, Mcp, Schema, z } from 'incur';
+import { renderFullManifest } from '../../src/manifest.js';
 import { OdpResource } from '@inflowpayai/inflow-core';
 import { describe, expect, it, vi } from 'vitest';
 import { enrollOptions, fetchOptions, grantOptions, inspectOptions } from '../../src/commands/aep/schema.js';
@@ -187,4 +188,50 @@ describe('Incur schema direction', () => {
       expect(run).not.toHaveBeenCalled();
     },
   );
+});
+
+describe('generated Markdown input requirements', () => {
+  it('uses the same input options for help, schema and full manifests without executing a command', async () => {
+    const run = vi.fn(() => ({}));
+    const cli = Cli.create('test');
+    cli.command('sample', { options: options.extend({ requiredKey: z.string().describe('Sample key.') }), run });
+    cli.command('other', { options: z.object({ requiredKey: z.string().optional() }), run });
+    const capture = async (...args: string[]) => {
+      let text = '';
+      await cli.serve(args, {
+        stdout: (chunk) => {
+          text += chunk;
+        },
+        exit: vi.fn(),
+      });
+      return text;
+    };
+    const help = await capture('sample', '--help');
+    expect(help).toContain('--required-key <string>');
+    expect(help).toContain('--optional <string>');
+    expect(help).toContain('default: 5');
+    const schema: unknown = JSON.parse(await capture('sample', '--schema', '--format', 'json'));
+    expect(schema).toMatchObject({
+      options: {
+        required: ['required', 'requiredKey'],
+        properties: { count: { default: 5 }, header: { default: [] }, enabled: { default: false } },
+      },
+    });
+    const full = await renderFullManifest(cli, ['--llms-full']);
+    expect(full).toContain('| Flag | Type | Required | Default | Description |');
+    expect(full).toContain('| `--required-key` | `string` | yes |  | Sample key. |');
+    expect(full).toContain('| `--required-key` | `string` | no |');
+    expect(full).toContain('| `--optional` | `string` | no |');
+    expect(full).toContain('| `--count` | `number` | no | `5` |');
+    expect(full).toContain('| `--enabled` | `boolean` | no | `false` |');
+    expect(full).toContain('| `--header` | `array` | no | `[]` |');
+    const scoped = await renderFullManifest(cli, ['sample', '--llms-full', '--format', 'md']);
+    expect(scoped).toContain('| `--required-key` | `string` | yes |');
+    expect(scoped).not.toContain('test other');
+    for (const format of ['json', 'yaml', 'jsonl', 'toon']) {
+      const args = ['sample', '--llms-full', '--format', format];
+      expect(await renderFullManifest(cli, args)).toBe(await capture(...args));
+    }
+    expect(run).not.toHaveBeenCalled();
+  });
 });

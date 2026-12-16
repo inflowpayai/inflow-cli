@@ -701,6 +701,24 @@ describe('cli smoke', () => {
         rmSync(root, { recursive: true, force: true });
       }, 15_000);
 
+      it('keeps a stopped vault stopped for scoped manifests and requires it for normal execution', async () => {
+        await vaultScript('await client.shutdown();');
+        const socket = join(root, 'Library', 'Application Support', 'InFlow', 'run', 'vault.sock');
+        for (const args of [
+          ['odp', 'offerings', 'search', '--llms-full'],
+          ['balances', 'list', '--llms'],
+        ]) {
+          const result = await runCommand(args);
+          expect(result.exitCode, result.stderr).toBe(0);
+          expect(result.stdout).toContain(args.slice(0, -1).join(' '));
+          expect(existsSync(socket)).toBe(false);
+        }
+        const ordinary = await runCommand(['balances', 'list', '--format', 'json']);
+        expect(ordinary.exitCode).not.toBe(0);
+        expect(ordinary.stdout + ordinary.stderr).toContain('VAULT_LOCKED');
+        expect(existsSync(socket)).toBe(true);
+      });
+
       it.each(
         [
           ['mpp', 'inspect', 'http://127.0.0.1:1/resource'],

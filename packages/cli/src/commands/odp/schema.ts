@@ -44,7 +44,7 @@ const filter = z
     title: z.string(),
     description: z.string(),
     type: z.string(),
-    operators: strings,
+    operators: strings.describe('Allowed --filter operators for this identifier.'),
     refinable: z.literal(true).optional(),
     unit: z
       .object({ system: z.string(), code: z.string(), title: z.string().optional() })
@@ -219,13 +219,15 @@ export const collectionOutput = z.object({
 });
 const refinementGroup = z
   .object({
-    filter_id: z.string(),
+    filter_id: z.string().describe('Requested refinement identifier within this Service.'),
     values: z.array(
       z
         .object({
-          value: z.union([z.string(), z.boolean(), z.number()]),
-          count: z.number(),
-          count_relation: z.literal('lower_bound').optional(),
+          value: z
+            .union([z.string(), z.boolean(), z.number()])
+            .describe('Filter value as a string, boolean or number.'),
+          count: z.number().describe('Matching Offerings reported by the Service, independent of the page size.'),
+          count_relation: z.literal('lower_bound').optional().describe('lower_bound means at least this many matches.'),
         })
         .meta({ additionalProperties: true }),
     ),
@@ -259,7 +261,9 @@ export const offeringOutput = z.object({
     .meta({ additionalProperties: true })
     .describe('Full Offering.'),
 });
-const resolvedFilter = filter.extend({ refinable: z.boolean() }).meta({ additionalProperties: true });
+const resolvedFilter = filter
+  .extend({ refinable: z.boolean().describe('Only true advertises value counts via --refinement.') })
+  .meta({ additionalProperties: true });
 export const capabilitiesOutput = z.object({
   service_origin: z.string().describe('Owning Service origin.'),
   filters: z.array(resolvedFilter).describe('Resolved filter definitions.'),
@@ -287,28 +291,30 @@ export const directoryServiceOutput = serviceDocumentOutput
 export const discoveryOutput = z.object({
   refinements: z
     .array(refinementGroup.extend({ service: directoryServiceOutput }))
-    .describe('First-page refinement counts by Service and filter.'),
+    .describe('First-page counts grouped by Service and filter. Missing counts do not imply zero.'),
   issues: z
     .array(
       z.object({
-        service_origin: z.string(),
-        service_id: z.string().optional(),
-        code: z.enum([
-          'ODP_DISCOVERY_RESPONSE_INVALID',
-          'ODP_DISCOVERY_RESPONSE_TOO_LARGE',
-          'ODP_DISCOVERY_REQUEST_REJECTED',
-          'ODP_DISCOVERY_ACCESS_DENIED',
-          'ODP_DISCOVERY_NOT_FOUND',
-          'ODP_DISCOVERY_RATE_LIMITED',
-          'ODP_DISCOVERY_SERVICE_UNAVAILABLE',
-          'ODP_DISCOVERY_TRANSPORT_FAILED',
-          'ODP_DISCOVERY_FAILED',
-        ]),
-        message: z.string(),
-        retryable: z.boolean(),
+        service_origin: z.string().describe('Origin of the Service that failed.'),
+        service_id: z.string().optional().describe('Directory identifier when supplied.'),
+        code: z
+          .enum([
+            'ODP_DISCOVERY_RESPONSE_INVALID',
+            'ODP_DISCOVERY_RESPONSE_TOO_LARGE',
+            'ODP_DISCOVERY_REQUEST_REJECTED',
+            'ODP_DISCOVERY_ACCESS_DENIED',
+            'ODP_DISCOVERY_NOT_FOUND',
+            'ODP_DISCOVERY_RATE_LIMITED',
+            'ODP_DISCOVERY_SERVICE_UNAVAILABLE',
+            'ODP_DISCOVERY_TRANSPORT_FAILED',
+            'ODP_DISCOVERY_FAILED',
+          ])
+          .describe('Failure category for this Service.'),
+        message: z.string().describe('Guidance for this failure.'),
+        retryable: z.boolean().describe('Whether retrying this Service may succeed.'),
       }),
     )
-    .describe('Service failures that made discovery incomplete.'),
+    .describe('Check these Service failures even on exit 0. Results can be incomplete.'),
   items: z
     .array(z.object({ service: directoryServiceOutput, offering }))
     .describe('Offerings paired with their directory Service metadata.'),
@@ -316,7 +322,7 @@ export const discoveryOutput = z.object({
 export const actionOutput = z.object({
   offering_id: z.string().describe('Owning Offering identifier.'),
   service_origin: z.string().describe('Owning Service origin.'),
-  action: action.describe('Resolved action.'),
+  action: action.describe('Resolved request metadata only. The Action has not been executed.'),
   request_schema: jsonObject.optional().describe('Resolved HTTP request JSON Schema.'),
   openapi_document: jsonObject.optional().describe('Provider OpenAPI document for an OpenAPI action.'),
   operation: jsonObject.optional().describe('Provider OpenAPI operation for an OpenAPI action.'),
@@ -342,13 +348,16 @@ export const collectionListOptions = z.object({
 
 export const collectionSearchArgs = z.object({
   service: httpUrlArgument.describe('ODP Service URL or origin.'),
-  query: z.string().optional().describe('Optional free-text Collection query.'),
+  query: z
+    .string()
+    .optional()
+    .describe('Supply a query or --parent-id for an initial search. Use collections list to browse.'),
 });
 
 export const collectionSearchOptions = z.object({
   ...languageOption,
   limit: z.number().int().min(1).max(100).optional().describe('Maximum Collections requested in this page.'),
-  next: z.string().optional().describe('Opaque continuation URL from an earlier Collection search response.'),
+  next: z.string().optional().describe('Resume a Collection search without a query, --parent-id or --limit.'),
   parentId: z.string().optional().describe('Restrict results to direct children of this Collection identifier.'),
 });
 
@@ -369,17 +378,28 @@ export const offeringListOptions = z.object({
 
 export const offeringSearchArgs = z.object({
   service: httpUrlArgument.describe('ODP Service URL or origin.'),
-  query: z.string().optional().describe('Optional free-text Offering query.'),
+  query: z
+    .string()
+    .optional()
+    .describe('Supply a query or --filter for an initial search. Use offerings list to browse.'),
 });
 
 export const offeringSearchOptions = z.object({
   ...languageOption,
   collectionId: z.string().optional().describe('Restrict results to this Collection.'),
-  filter: z.array(z.string()).default([]).describe('Repeatable JSON-encoded ODP filter expression.'),
+  filter: z
+    .array(z.string())
+    .default([])
+    .describe(
+      'Repeat one JSON object per Offering constraint with id, operator and typed value. Check offerings capabilities first.',
+    ),
   includeDescendants: z.boolean().optional().describe('Include descendant Collections in the search.'),
   limit: z.number().int().min(1).max(100).optional().describe('Maximum Offerings requested in this page.'),
-  next: z.string().optional().describe('Opaque continuation URL from an earlier Offering search response.'),
-  refinement: z.array(z.string()).default([]).describe('Repeatable filter identifier to refine.'),
+  next: z.string().optional().describe('Resume this Service search without new search criteria or --limit.'),
+  refinement: z
+    .array(z.string())
+    .default([])
+    .describe('Request Offering value counts for a refinable filter ID. Repeat for more filters.'),
   sort: z.string().optional().describe('Advertised sort identifier.'),
 });
 
@@ -397,16 +417,30 @@ export const offeringGetArgs = z.object({
 export const offeringGetOptions = z.object(languageOption);
 
 export const offeringDiscoverArgs = z.object({
-  query: z.string().optional().describe('Optional free-text Offering query sent to each selected Service.'),
+  query: z
+    .string()
+    .optional()
+    .describe('Search Offerings at each selected Service. Use --service-query to select Services by directory text.'),
 });
 
 export const offeringDiscoverOptions = z.object({
   collectionId: z.string().optional().describe('Restrict Offering discovery to this Collection identifier.'),
   concurrency: z.number().int().min(1).max(16).optional().describe('Maximum concurrent Service searches.'),
-  filter: z.array(z.string()).default([]).describe('Repeatable JSON-encoded ODP filter expression.'),
+  filter: z
+    .array(z.string())
+    .default([])
+    .describe(
+      'Repeat one JSON object per Offering constraint with id, operator and typed value. Check offerings capabilities first.',
+    ),
   includeDescendants: z.boolean().optional().describe('Include descendant Collections in Offering searches.'),
   keyword: z.array(z.string()).default([]).describe('Repeatable directory Service keyword filter.'),
-  maxOfferingsPerService: z.number().int().min(1).max(100).optional().describe('Maximum Offerings per Service.'),
+  maxOfferingsPerService: z
+    .number()
+    .int()
+    .min(1)
+    .max(100)
+    .optional()
+    .describe('Maximum sampled Offerings per Service. This does not cap refinement counts.'),
   maxServices: z.number().int().min(1).max(100).optional().describe('Maximum Services queried.'),
   operation: z
     .array(operation)
@@ -416,7 +450,10 @@ export const offeringDiscoverOptions = z.object({
     .array(z.enum(PAYMENT_FILTERS))
     .default([])
     .describe('Repeatable directory payment filter in protocol or protocol:option form.'),
-  refinement: z.array(z.string()).default([]).describe('Repeatable filter identifier to refine.'),
+  refinement: z
+    .array(z.string())
+    .default([])
+    .describe('Request Offering value counts for a refinable filter ID. Repeat for more filters.'),
   serviceQuery: z.string().optional().describe('Free-text query used only to select Services from the directory.'),
   sort: z.string().optional().describe('Advertised sort identifier sent to each selected Service.'),
   withAep: z.boolean().default(false).describe('Only query Services that advertise AEP.'),

@@ -31,7 +31,7 @@ export const resetOptions = z.object({
   force: z
     .boolean()
     .default(false)
-    .describe('Confirm deletion of the local vault database, sidecar, and runtime files.'),
+    .describe('Must be true to delete the local vault database, sidecar, and runtime files.'),
 });
 
 export const policySetOptions = z.object({

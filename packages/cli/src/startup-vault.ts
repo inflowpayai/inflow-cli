@@ -88,8 +88,31 @@ export function shouldUnlockVault(
   return commandNeedsVault(argv, options.hasDirectApiKey);
 }
 
+export function manifestMode(argv: readonly string[]): 'full' | 'index' | undefined {
+  if (argv.includes('--mcp') || process.env['COMPLETE']) return undefined;
+  let mode: 'full' | 'index' | undefined;
+  for (let index = 2; index < argv.length; index++) {
+    const token = argv[index];
+    // Incur consumes these values before it checks for manifest flags.
+    if (
+      token === '--format' ||
+      token === '--filter-output' ||
+      token === '--token-limit' ||
+      token === '--token-offset'
+    ) {
+      index++;
+      continue;
+    }
+    if (token === '--llms-full') return 'full';
+    if (token === '--llms') mode = 'index';
+  }
+  return mode;
+}
+
 function shouldBypassVault(argv: readonly string[]): boolean {
-  return argv.includes('--schema') || argv.includes('--help') || argv.includes('-h');
+  return (
+    manifestMode(argv) !== undefined || argv.includes('--schema') || argv.includes('--help') || argv.includes('-h')
+  );
 }
 
 function commandNeedsVault(argv: readonly string[], hasDirectApiKey = false): boolean {
