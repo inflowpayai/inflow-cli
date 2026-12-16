@@ -77,9 +77,9 @@ interface OfferingClient {
 }
 
 interface OfferingResource {
-  searchOfferingsAcrossServices(
+  searchOfferingsByService(
     request?: FederatedOfferingSearchRequest,
-  ): ReturnType<IOdpResource['searchOfferingsAcrossServices']>;
+  ): ReturnType<IOdpResource['searchOfferingsByService']>;
   service(options: OdpServiceOptions): OfferingClient;
 }
 
@@ -382,7 +382,10 @@ function discoveryFailure(cause: unknown): Pick<DiscoveryIssue, 'code' | 'messag
   };
 }
 
+type RefinementGroup = NonNullable<OfferingPageResult['refinements']>[number];
+
 interface DiscoveryResult {
+  refinements: Array<RefinementGroup & { service: DirectoryService }>;
   items: Array<{ service: DirectoryService; offering: TerseOffering }>;
   issues: DiscoveryIssue[];
 }
@@ -419,9 +422,13 @@ export async function runOfferingDiscovery(
     };
     const items: DiscoveryResult['items'] = [];
     const issues: DiscoveryIssue[] = [];
-    for await (const event of resource.searchOfferingsAcrossServices(request)) {
-      if (event.type === 'offering') {
-        items.push({ offering: event.offering, service: event.service });
+    const refinements: DiscoveryResult['refinements'] = [];
+    for await (const event of resource.searchOfferingsByService(request)) {
+      if (event.type === 'result') {
+        for (const offering of event.items) items.push({ offering, service: event.service });
+        for (const { filter_id, values } of event.refinements) {
+          refinements.push({ service: event.service, filter_id, values });
+        }
       } else {
         const id = event.service['service_id'];
         issues.push({
@@ -431,7 +438,7 @@ export async function runOfferingDiscovery(
         });
       }
     }
-    return { items, issues };
+    return { items, issues, refinements };
   } catch (error) {
     return odpServiceFailure(
       error,
@@ -477,6 +484,20 @@ function authenticationLabel(value: 'not-required' | 'optional' | 'required'): s
   return value === 'optional' ? 'Optional' : 'Required';
 }
 
+function RefinementCounts({ filter_id, values }: RefinementGroup) {
+  return (
+    <Box flexDirection="column">
+      <Text bold>Refinement counts for {filter_id}</Text>
+      {values.map(({ value, count, count_relation }) => (
+        <Text key={JSON.stringify(value)}>
+          {String(value)}: {count_relation === 'lower_bound' ? 'at least ' : ''}
+          {count}
+        </Text>
+      ))}
+    </Box>
+  );
+}
+
 export function OfferingsView({
   command,
   next,
@@ -507,15 +528,7 @@ export function OfferingsView({
         </>
       )}
       {refinements?.map(({ filter_id, values }) => (
-        <Box key={filter_id} flexDirection="column">
-          <Text bold>Refinement counts for {filter_id}</Text>
-          {values.map(({ value, count, count_relation }) => (
-            <Text key={JSON.stringify(value)}>
-              {String(value)}: {count_relation === 'lower_bound' ? 'at least ' : ''}
-              {count}
-            </Text>
-          ))}
-        </Box>
+        <RefinementCounts key={filter_id} filter_id={filter_id} values={values} />
       ))}
       {next === undefined ? null : (
         <Continuation command={`inflow odp offerings ${command} ${shellQuote(service)}`} next={next} />
@@ -589,8 +602,9 @@ export function OfferingView({ offering, serviceOrigin }: { offering: OfferingDe
   );
 }
 
-export function DiscoveryView({ items, issues }: DiscoveryResult) {
-  if (items.length === 0 && issues.length === 0) return <Text dimColor>No Offerings found.</Text>;
+export function DiscoveryView({ items, issues, refinements }: DiscoveryResult) {
+  if (items.length === 0 && issues.length === 0 && refinements.length === 0)
+    return <Text dimColor>No Offerings found.</Text>;
   const rows = items.map(({ offering, service }) => ({
     offering: offering.name,
     price: formatPrice(offering.price),
@@ -611,6 +625,14 @@ export function DiscoveryView({ items, issues }: DiscoveryResult) {
           <Table columns={columns} rows={rows} />
         </>
       )}
+      {refinements.map(({ service, filter_id, values }) => (
+        <Box key={JSON.stringify([service.service_origin, filter_id])} flexDirection="column">
+          <Text bold>
+            {service.name} ({service.service_origin})
+          </Text>
+          <RefinementCounts filter_id={filter_id} values={values} />
+        </Box>
+      ))}
       {issues.length > 0 && (
         <Box flexDirection="column">
           <Text bold color="yellow">

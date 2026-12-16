@@ -552,6 +552,7 @@ inflow odp offerings discover a100 \
   --service-query compute \
   --keyword gpu \
   --payment mpp:inflow \
+  --refinement memory \
   --max-services 10 \
   --max-offerings-per-service 5 \
   --format json
@@ -572,8 +573,13 @@ Continuations are passed back to the Service SDK unchanged through `--next` and 
 `offerings discover` first selects Services through the canonical directory and then queries each Service's own ODP
 catalog. The directory does not hold a global Offering catalog. Without an explicit directory operation filter, the
 command derives the required Offering operation from the requested search, Collection, or list behavior. Its structured
-result is `{ items, issues }`. Each item contains the matched `service` and `offering`. Each issue includes
+result is `{ items, issues, refinements }`. Each item contains the matched `service` and `offering`. Each issue includes
 `service_origin`, `service_id` when available, `code`, `message`, and `retryable`.
+
+Each `refinements` entry contains `{ service, filter_id, values }`. Each value has a string, boolean, or numeric
+`value`, a `count`, and an optional `count_relation` of `lower_bound`. Discovery reports each successful Service's
+first-page counts once, even across multiple pages. Counts can exceed `--max-offerings-per-service`. A supplied zero is
+preserved. Services that supply no counts have no entries in `refinements`.
 
 Completed discovery exits with status 0. Check `issues` before treating an empty `items` array as no matches. A nonempty
 `issues` array means discovery was incomplete, even when other Services returned matches. The terminal lists affected

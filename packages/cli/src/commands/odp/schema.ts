@@ -217,28 +217,24 @@ export const collectionOutput = z.object({
     .describe('Full Collection.'),
   service_origin: z.string().describe('Owning Service origin.'),
 });
+const refinementGroup = z
+  .object({
+    filter_id: z.string(),
+    values: z.array(
+      z
+        .object({
+          value: z.union([z.string(), z.boolean(), z.number()]),
+          count: z.number(),
+          count_relation: z.literal('lower_bound').optional(),
+        })
+        .meta({ additionalProperties: true }),
+    ),
+  })
+  .meta({ additionalProperties: true });
 export const offeringPageOutput = page
   .extend({
     items: z.array(offering).describe('Offerings on this page.'),
-    refinements: z
-      .array(
-        z
-          .object({
-            filter_id: z.string(),
-            values: z.array(
-              z
-                .object({
-                  value: z.union([z.string(), z.boolean(), z.number()]),
-                  count: z.number(),
-                  count_relation: z.literal('lower_bound').optional(),
-                })
-                .meta({ additionalProperties: true }),
-            ),
-          })
-          .meta({ additionalProperties: true }),
-      )
-      .optional()
-      .describe('Search refinement buckets.'),
+    refinements: z.array(refinementGroup).optional().describe('Search refinement buckets.'),
   })
   .meta({ additionalProperties: true });
 export const offeringOutput = z.object({
@@ -283,6 +279,9 @@ export const directoryServiceOutput = serviceDocumentOutput
   })
   .meta({ additionalProperties: true });
 export const discoveryOutput = z.object({
+  refinements: z
+    .array(refinementGroup.extend({ service: directoryServiceOutput }))
+    .describe('First-page refinement counts by Service and filter.'),
   issues: z
     .array(
       z.object({

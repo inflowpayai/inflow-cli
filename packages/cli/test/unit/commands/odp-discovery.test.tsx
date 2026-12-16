@@ -50,6 +50,41 @@ function fixture(hosts: string[], last?: string) {
           cause: Object.assign(new Error('private address'), { code: 'ECONNRESET' }),
         });
       if (host === 'unknown') throw new TypeError('private network failure');
+      if (host === 'paged') {
+        if (new URL(request.url).pathname === '/next')
+          return Response.json(
+            {
+              odp_version: '1.0',
+              items: [
+                { id: 'two', name: 'Two' },
+                { id: 'three', name: 'Three' },
+              ],
+            },
+            { headers },
+          );
+        return Response.json(
+          {
+            odp_version: '1.0',
+            items: [{ id: 'one', name: 'One' }],
+            next: '/next',
+            refinements: [{ filter_id: 'memory', values: [{ value: 80, count: 12, count_relation: 'lower_bound' }] }],
+          },
+          { headers },
+        );
+      }
+      if (host === 'counts')
+        return Response.json(
+          {
+            odp_version: '1.0',
+            items: [],
+            refinements: [
+              { filter_id: 'memory', values: [{ value: 80, count: 0 }] },
+              { filter_id: 'readonly', values: [{ value: false, count: 0 }] },
+              { filter_id: 'region', values: [{ value: 'east', count: 0 }] },
+            ],
+          },
+          { headers },
+        );
       const status = host === 'missing-id' ? 403 : Number(host);
       if (status >= 400)
         return Response.json(
@@ -78,14 +113,16 @@ function fixture(hosts: string[], last?: string) {
     });
     expect(exit.mock.calls.every(([code]) => code === 0)).toBe(true);
     expect(output.join('')).not.toContain('private');
-    return discoveryOutput.parse(JSON.parse(output.join('')));
+    const result: unknown = JSON.parse(output.join(''));
+    expect(result).toHaveProperty('refinements');
+    return discoveryOutput.parse(result);
   }
-  async function terminal() {
+  async function terminal(...options: string[]) {
     const descriptor = Object.getOwnPropertyDescriptor(process.stdout, 'isTTY');
     Object.defineProperty(process.stdout, 'isTTY', { configurable: true, value: true });
     const rendered = vi.spyOn(renderer, 'renderInkUntilExit').mockResolvedValue(undefined);
     try {
-      await cli.serve(['discover', 'gpu'], { exit: vi.fn(), stdout: vi.fn() });
+      await cli.serve(['discover', 'gpu', ...options], { exit: vi.fn(), stdout: vi.fn() });
       const element = rendered.mock.calls[0]?.[0];
       if (!element) throw new Error('Missing discovery view');
       const view = render(element);
@@ -104,6 +141,60 @@ function fixture(hosts: string[], last?: string) {
 }
 
 describe('federated Offering discovery', () => {
+  const flags = ['--refinement', 'memory', '--refinement', 'readonly', '--refinement', 'region'];
+  it('keeps first-page refinement counts separate from limited items and absent counts', async () => {
+    const { json, requests } = fixture(['paged', 'counts', 'catalog', '403']);
+    const result = await json(...flags, '--max-offerings-per-service', '2');
+    expect(requests.map((r) => r.method + ' ' + r.url).sort()).toEqual([
+      'GET https://paged.example/next',
+      'POST https://403.example/odp/offerings/search?representation=terse',
+      'POST https://catalog.example/odp/offerings/search?representation=terse',
+      'POST https://counts.example/odp/offerings/search?representation=terse',
+      'POST https://paged.example/odp/offerings/search?representation=terse',
+    ]);
+    for (const request of requests.filter((r) => r.method === 'POST'))
+      expect(await request.json()).toMatchObject({ query: 'gpu', refinements: ['memory', 'readonly', 'region'] });
+    expect(result.items.map((item) => item.offering.id)).toEqual(['one', 'two', 'a100']);
+    expect(result.issues).toMatchObject([{ service_id: '403' }]);
+    expect(result).toMatchObject({
+      refinements: [
+        {
+          service: { service_origin: 'https://paged.example' },
+          filter_id: 'memory',
+          values: [{ value: 80, count: 12, count_relation: 'lower_bound' }],
+        },
+        {
+          service: { service_origin: 'https://counts.example' },
+          filter_id: 'memory',
+          values: [{ value: 80, count: 0 }],
+        },
+        {
+          service: { service_origin: 'https://counts.example' },
+          filter_id: 'readonly',
+          values: [{ value: false, count: 0 }],
+        },
+        {
+          service: { service_origin: 'https://counts.example' },
+          filter_id: 'region',
+          values: [{ value: 'east', count: 0 }],
+        },
+      ],
+    });
+  });
+
+  it('renders counts with their Service origins alongside partial failures and without matches', async () => {
+    const frame = await fixture(['paged', 'counts', '403']).terminal(...flags);
+    expect(frame).toContain('Compute (https://paged.example)');
+    expect(frame).toContain('80: at least 12');
+    expect(frame).toContain('Compute (https://counts.example)');
+    expect(frame).toContain('80: 0');
+    expect(frame?.match(/Refinement counts for memory/g)).toHaveLength(2);
+    expect(frame).toContain('Discovery incomplete');
+    const empty = await fixture(['counts']).terminal(...flags);
+    expect(empty).toContain('false: 0');
+    expect(empty).toContain('east: 0');
+  });
+
   it.each(['catalog', '403'])('retains matches and attributes failures when %s finishes last', async (last) => {
     const { json, completed } = fixture(['catalog', '403'], last);
     const result = await json();
@@ -123,7 +214,7 @@ describe('federated Offering discovery', () => {
   });
 
   it('keeps safe issue categories and directory order in MCP output', async () => {
-    const { resource } = fixture(['catalog', '401', 'offline', 'unknown', 'unreachable', '429', '503']);
+    const { resource } = fixture(['paged', '401', 'offline', 'unknown', 'unreachable', '429', '503']);
     const cli = Cli.create('inflow', { mcp: { tools: { discovery: 'direct' } } }).command(
       Cli.create('odp').command(createOfferingsCli(resource)),
     );
@@ -135,7 +226,10 @@ describe('federated Offering discovery', () => {
           jsonrpc: '2.0',
           id: 1,
           method: 'tools/call',
-          params: { name: 'odp_offerings_discover', arguments: { query: 'gpu' } },
+          params: {
+            name: 'odp_offerings_discover',
+            arguments: { query: 'gpu', refinement: ['memory'], maxOfferingsPerService: 1 },
+          },
         }),
       }),
     );
@@ -144,7 +238,14 @@ describe('federated Offering discovery', () => {
     expect(body).toMatchObject({
       result: {
         structuredContent: {
-          items: [{ offering: { id: 'a100' } }],
+          items: [{ offering: { id: 'one' } }],
+          refinements: [
+            {
+              service: { service_origin: 'https://paged.example', service_id: 'paged' },
+              filter_id: 'memory',
+              values: [{ value: 80, count: 12, count_relation: 'lower_bound' }],
+            },
+          ],
           issues: [
             { service_id: '401', code: 'ODP_DISCOVERY_ACCESS_DENIED', retryable: false },
             { service_id: 'offline', code: 'ODP_DISCOVERY_TRANSPORT_FAILED', retryable: true },
@@ -206,7 +307,7 @@ describe('federated Offering discovery', () => {
   });
 
   it('distinguishes empty catalogs, failed discovery and partial matches', async () => {
-    expect(await fixture(['empty']).json()).toEqual({ items: [], issues: [] });
+    expect(await fixture(['empty']).json()).toEqual({ items: [], issues: [], refinements: [] });
     expect(await fixture(['catalog']).json()).toMatchObject({ issues: [] });
     expect(await fixture(['empty']).terminal()).toContain('No Offerings found.');
     const failed = await fixture(['403', 'offline']).terminal();
