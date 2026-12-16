@@ -213,7 +213,7 @@ describe('ODP Offering commands', () => {
       limit: 7,
       filters: [{ id: 'memory', operator: 'gte', value: 16 }],
     });
-    expect(service.getOfferingSearchCapabilities).not.toHaveBeenCalled();
+    expect(service.getOfferingSearchCapabilities).toHaveBeenCalledWith(undefined);
     expect(service.searchOfferings).toHaveBeenCalledWith({
       filters: [{ id: 'memory', operator: 'gte', value: 16 }],
       limit: 7,
@@ -882,7 +882,12 @@ const counts = [
   },
 ] satisfies OfferingPage<TerseOffering>['refinements'];
 
-function refinementFixture(collection: 'inline' | 'linked' | 'unavailable' = 'inline') {
+function refinementFixture(
+  collection: 'inline' | 'linked' | 'linked-sorts' | 'unavailable' = 'inline',
+  capabilities = {
+    filters: { inline: [booleanFilter, { ...booleanFilter, id: 'readonly', refinable: true }] },
+  },
+) {
   const headers = { 'content-type': 'application/odp+json' };
   const document = {
     ...inspection.document,
@@ -890,9 +895,7 @@ function refinementFixture(collection: 'inline' | 'linked' | 'unavailable' = 'in
       collection === 'unavailable'
         ? operations.filter(({ name }) => name !== 'get-collection')
         : [...operations, { name: 'list-collections', authentication: 'not-required' }],
-    search_capabilities: {
-      filters: { inline: [booleanFilter, { ...booleanFilter, id: 'readonly', refinable: true }] },
-    },
+    search_capabilities: capabilities,
   };
   const transport = vi.fn<typeof fetch>(async (input, init) => {
     const request = new Request(input, init);
@@ -900,12 +903,12 @@ function refinementFixture(collection: 'inline' | 'linked' | 'unavailable' = 'in
     if (path === '/odp/collections/compute') {
       const filters =
         collection === 'linked' ? { linked: { href: '/filters' } } : { inline: [{ ...booleanFilter, id: 'gpu' }] };
-      return Response.json(
-        { odp_version: '1.0', id: 'compute', name: 'Compute', search_capabilities: { filters } },
-        { headers },
-      );
+      const search_capabilities =
+        collection === 'linked-sorts' ? { sorts: { linked: { href: '/sorts' } } } : { filters };
+      return Response.json({ odp_version: '1.0', id: 'compute', name: 'Compute', search_capabilities }, { headers });
     }
-    if (collection === 'linked') return Response.json({ title: 'private provider failure' }, { status: 503 });
+    if (collection === 'linked' || path === '/sorts')
+      return Response.json({ title: 'private provider failure' }, { status: 503 });
     const page = { odp_version: '1.0', items: [] };
     if (!(await request.text()).includes('refinements')) return Response.json(page, { headers });
     const refinements =
@@ -1016,6 +1019,65 @@ describe('direct Offering refinement counts', () => {
     expect(await new Request(...request).json()).toMatchObject({ collection_id: 'compute', refinements: ['gpu'] });
   });
 
+  it('preserves typed size issues for linked definitions without failing the catalog', async () => {
+    const { run, transport } = refinementFixture('linked');
+    const fetchDocument = transport.getMockImplementation();
+    if (!fetchDocument) throw new Error('Missing catalog transport');
+    transport.mockImplementation((input, init) =>
+      new URL(new Request(input, init).url).pathname === '/filters'
+        ? Promise.resolve(new Response(new Uint8Array(524289), { headers: { 'content-type': 'application/odp+json' } }))
+        : fetchDocument(input, init),
+    );
+    const { output } = await run('capabilities', url, '--collection-id', 'compute');
+    expect(capabilitiesOutput.parse(JSON.parse(output)).issues).toMatchObject([
+      { scope: 'collection', kind: 'filters', code: 'response_too_large' },
+    ]);
+    expect(transport).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([false, true])('keeps supporting schema errors scoped and safe (oversized %s)', async (oversized) => {
+    const headers = { 'content-type': 'application/odp+json' };
+    const supportingTransport = vi.fn(() =>
+      Promise.resolve(
+        new Response(oversized ? new Uint8Array(1048577) : 'private malformed body', {
+          headers: { 'content-type': 'application/schema+json' },
+        }),
+      ),
+    );
+    const client = new Inflow({ apiKey: 'fixture' }).odp.service({
+      serviceUrl: url,
+      inspectionTransport: () => Promise.resolve(Response.json(inspection.document, { headers })),
+      transport: () =>
+        Promise.resolve(
+          Response.json({ odp_version: '1.0', id: 'gpu', name: 'GPU', schema: { url: '/schemas/gpu' } }, { headers }),
+        ),
+      supportingTransport,
+    });
+    const result = await __testing.runOfferingGet(
+      { service: () => client, searchOfferingsByService: vi.fn() },
+      url,
+      'gpu',
+    );
+    const issues = offeringOutput.parse(result).offering.issues;
+    expect(issues).toMatchObject([{ scope: 'attribute_schema', ...(oversized ? { code: 'response_too_large' } : {}) }]);
+    expect(JSON.stringify(result)).not.toContain('private');
+    expect(supportingTransport).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports scoped definition failures without disclosing the provider message', async () => {
+    const { run, transport } = refinementFixture('linked');
+    const { output } = await run('capabilities', url, '--collection-id', 'compute');
+    expect(output).not.toContain('private provider failure');
+    expect(capabilitiesOutput.parse(JSON.parse(output)).issues).toEqual([
+      {
+        scope: 'collection',
+        kind: 'filters',
+        message: 'Could not resolve these definitions. Check the advertised source.',
+      },
+    ]);
+    expect(transport).toHaveBeenCalledTimes(2);
+  });
+
   it('preserves a search failure after a linked filter read fails', async () => {
     const { run, transport } = refinementFixture('linked');
     const { output, exit } = await run('search', url, 'gpu', '--collection-id', 'compute', '--refinement', 'gpu');
@@ -1025,5 +1087,166 @@ describe('direct Offering refinement counts', () => {
     expect(
       transport.mock.calls.map(([input]) => new URL(input instanceof Request ? input.url : input).pathname),
     ).toEqual(['/odp/collections/compute', '/filters', '/odp/offerings/search']);
+  });
+});
+
+describe('direct Offering search constraints', () => {
+  const url = 'https://compute.example';
+  const capabilities = {
+    filters: {
+      inline: ['number', 'integer', 'decimal', 'boolean', 'string', 'date', 'date-time'].map((type) => ({
+        ...booleanFilter,
+        id: type,
+        type,
+        operators: ['eq', 'in', 'exists'],
+      })),
+    },
+    sorts: {
+      inline: [
+        {
+          id: 'first',
+          title: 'First',
+          description: 'First',
+          keys: [{ filter_id: 'number', direction: 'ascending', missing: 'last' }],
+        },
+      ],
+    },
+  };
+  it.each([
+    ['missing', 'eq', 1, 'ODP_FILTER_UNSUPPORTED'],
+    ['number', 'gte', 1, 'ODP_FILTER_OPERATOR_UNSUPPORTED'],
+    ['number', 'eq', '1', 'ODP_FILTER_VALUE_INVALID'],
+    ['integer', 'eq', 1.5, 'ODP_FILTER_VALUE_INVALID'],
+    ['decimal', 'eq', '1e3', 'ODP_FILTER_VALUE_INVALID'],
+    ['boolean', 'eq', 'false', 'ODP_FILTER_VALUE_INVALID'],
+    ['string', 'eq', false, 'ODP_FILTER_VALUE_INVALID'],
+    ['date', 'eq', '2025-02-29', 'ODP_FILTER_VALUE_INVALID'],
+    ['date-time', 'eq', '2024-02-29T00:00:00', 'ODP_FILTER_VALUE_INVALID'],
+    ['number', 'exists', 1, 'ODP_FILTER_VALUE_INVALID'],
+    ['number', 'in', [], 'ODP_FILTER_VALUE_INVALID'],
+    ['number', 'in', [1, 1], 'ODP_FILTER_VALUE_INVALID'],
+    ['number', 'in', [1, '2'], 'ODP_FILTER_VALUE_INVALID'],
+    ['number', 'in', Array.from({ length: 101 }, (_, i) => i), 'ODP_FILTER_VALUE_INVALID'],
+  ] as const)('rejects invalid %s %s value %j before search', async (id, operator, value, code) => {
+    const { run, transport } = refinementFixture('inline', capabilities);
+    const { exit, output } = await run('search', url, '--filter', JSON.stringify({ id, operator, value }));
+    expect(JSON.parse(output)).toMatchObject({ code });
+    expect(exit).toHaveBeenCalledWith(2);
+    expect(transport).not.toHaveBeenCalled();
+  });
+
+  it('preserves supported wire types, the upper in bound and repeated filter ids in one POST', async () => {
+    const { run, transport } = refinementFixture('inline', capabilities);
+    const filters = [
+      { id: 'number', operator: 'in', value: Array.from({ length: 100 }, (_, i) => i) },
+      { id: 'number', operator: 'exists', value: false },
+      { id: 'integer', operator: 'eq', value: 1 },
+      { id: 'decimal', operator: 'eq', value: '-1.20' },
+      { id: 'date', operator: 'eq', value: '2024-02-29' },
+      { id: 'date-time', operator: 'eq', value: '2024-02-29T12:34:56+02:00' },
+      { id: 'string', operator: 'eq', value: 'north' },
+      { id: 'boolean', operator: 'in', value: [false] },
+    ];
+    const { output } = await run(
+      'search',
+      url,
+      '--sort',
+      'first',
+      ...filters.flatMap((filter) => ['--filter', JSON.stringify(filter)]),
+    );
+    expect(JSON.parse(output)).toMatchObject({ items: [] });
+    expect(transport).toHaveBeenCalledTimes(1);
+    const call = transport.mock.calls[0];
+    if (!call) throw new Error('Missing search');
+    const request = new Request(...call);
+    expect(request.method).toBe('POST');
+    expect(await request.json()).toMatchObject({ filters, sort: 'first' });
+  });
+
+  it('rejects unknown sort ids in complete metadata', async () => {
+    const { run, transport } = refinementFixture('inline', capabilities);
+    const { exit, output } = await run('search', url, 'gpu', '--sort', 'missing');
+    expect(JSON.parse(output)).toMatchObject({ code: 'ODP_SORT_UNSUPPORTED' });
+    expect(exit).toHaveBeenCalledWith(2);
+    expect(transport).not.toHaveBeenCalled();
+  });
+
+  describe.each(['linked', 'unavailable'] as const)('with %s Collection filters', (scope) => {
+    const unresolved = { id: 'gpu', operator: 'eq', value: true };
+    const reads = scope === 'linked' ? ['GET /odp/collections/compute', 'GET /filters'] : [];
+    it.each([
+      ['eq', 'yes', 'ODP_FILTER_VALUE_INVALID'],
+      ['gte', true, 'ODP_FILTER_OPERATOR_UNSUPPORTED'],
+    ] as const)('checks the resolved Service filter after an unknown id for %s', async (operator, value, code) => {
+      const { run, transport } = refinementFixture(scope);
+      const { exit, output } = await run(
+        'search',
+        url,
+        '--collection-id',
+        'compute',
+        '--filter',
+        JSON.stringify(unresolved),
+        '--filter',
+        JSON.stringify({ id: 'readonly', operator, value }),
+      );
+      expect(
+        transport.mock.calls.map((call) => {
+          const request = new Request(...call);
+          return request.method + ' ' + new URL(request.url).pathname;
+        }),
+      ).toEqual(reads);
+      expect(JSON.parse(output)).toMatchObject({ code });
+      expect(exit).toHaveBeenCalledWith(2);
+    });
+
+    it('sends valid and unresolved scoped constraints together once', async () => {
+      const { run, transport } = refinementFixture(scope);
+      const filters = [unresolved, { id: 'readonly', operator: 'eq', value: false }];
+      const { output } = await run(
+        'search',
+        url,
+        '--collection-id',
+        'compute',
+        ...filters.flatMap((filter) => ['--filter', JSON.stringify(filter)]),
+      );
+      expect(JSON.parse(output)).toMatchObject(scope === 'linked' ? { code: 'ODP_SERVICE_HTTP_ERROR' } : { items: [] });
+      const requests = transport.mock.calls.map((call) => new Request(...call));
+      expect(requests.map((request) => request.method + ' ' + new URL(request.url).pathname)).toEqual([
+        ...reads,
+        'POST /odp/offerings/search',
+      ]);
+      expect(await requests.at(-1)?.json()).toMatchObject({ collection_id: 'compute', filters });
+    });
+  });
+
+  it('rejects an unknown sort when only the Collection filters failed', async () => {
+    const { run, transport } = refinementFixture('linked', capabilities);
+    const { output, exit } = await run('search', url, 'gpu', '--collection-id', 'compute', '--sort', 'other');
+    expect(transport.mock.calls.map((call) => new Request(...call).method)).toEqual(['GET', 'GET']);
+    expect(JSON.parse(output)).toMatchObject({ code: 'ODP_SORT_UNSUPPORTED' });
+    expect(exit).toHaveBeenCalledWith(2);
+  });
+
+  it.each(['linked-sorts', 'unavailable'] as const)(
+    'forwards unresolved sorts with %s Collection metadata',
+    async (scope) => {
+      const { run, transport } = refinementFixture(scope, capabilities);
+      const { output } = await run('search', url, 'gpu', '--collection-id', 'compute', '--sort', 'other');
+      expect(JSON.parse(output)).toMatchObject({ items: [] });
+      const requests = transport.mock.calls.map((call) => new Request(...call));
+      expect(requests.map((r) => r.method)).toEqual(scope === 'linked-sorts' ? ['GET', 'GET', 'POST'] : ['POST']);
+      expect(await requests.at(-1)?.json()).toMatchObject({ collection_id: 'compute', sort: 'other' });
+    },
+  );
+
+  it('defers unknown ids without metadata', async () => {
+    const { resource, service } = offeringResource();
+    service.getOfferingSearchCapabilities.mockResolvedValue({ filters: new Map(), sorts: new Map(), issues: [] });
+    await __testing.runOfferingSearch(resource, {
+      ...emptyPageInput,
+      filters: [{ id: 'gpu', operator: 'eq', value: true }],
+      sort: 'other',
+    });
+    expect(service.searchOfferings).toHaveBeenCalledTimes(1);
   });
 });

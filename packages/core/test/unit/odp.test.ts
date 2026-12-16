@@ -127,7 +127,7 @@ describe('Inflow.odp', () => {
         },
       },
     };
-    const services = ['first', 'second', 'empty', 'large', 'limited'].map((name) => ({
+    const services = ['first', 'second', 'empty', 'large', 'limited', 'malformed'].map((name) => ({
       ...document,
       service_origin: `https://${name}.example`,
       indexed_at: '2026-09-18T12:00:00Z',
@@ -142,6 +142,8 @@ describe('Inflow.odp', () => {
         const request = new Request(input, init);
         requests.push(request);
         const { hostname, pathname } = new URL(request.url);
+        if (hostname === 'malformed.example')
+          return Promise.resolve(new Response('private malformed body', { headers }));
         if (hostname === 'large.example') return Promise.resolve(new Response(new Uint8Array(524289), { headers }));
         if (hostname === 'limited.example')
           return Promise.resolve(
@@ -209,7 +211,13 @@ describe('Inflow.odp', () => {
         service: { service_origin: 'https://limited.example' },
         issue: { cause: { status: 429, retryable: true } },
       },
+      {
+        type: 'issue',
+        service: { service_origin: 'https://malformed.example' },
+        issue: { cause: { name: 'SyntaxError' } },
+      },
     ]);
+    expect(JSON.stringify(results)).not.toContain('private malformed body');
     expect(requests.map((r) => r.method + ' ' + new URL(r.url).pathname).sort()).toEqual([
       'GET /next',
       ...services.map(() => 'POST /odp/offerings/search'),

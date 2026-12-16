@@ -1,5 +1,6 @@
 import {
   DirectoryRequestError,
+  OdpResource,
   type DirectorySearchPage,
   type DirectoryResult,
   type DirectoryService,
@@ -9,6 +10,7 @@ import { render } from 'ink-testing-library';
 import { describe, expect, it, vi } from 'vitest';
 import { SearchView, SuggestView, __testing, createDirectoryCli } from '../../../src/commands/directory/index.js';
 import { directorySearchOutput, directorySuggestOutput } from '../../../src/commands/directory/schema.js';
+import { createOfferingsCli } from '../../../src/commands/odp/offerings.js';
 import { OdpCommandError } from '../../../src/commands/odp/command.js';
 import * as renderer from '../../../src/utils/render-ink-until-exit.js';
 
@@ -293,7 +295,8 @@ describe('Directory commands', () => {
     await expect(__testing.runDirectorySearch(resource, { ...emptyInput, query: 'plants' })).rejects.toMatchObject({
       detail: {
         code: 'DIRECTORY_HTTP_ERROR',
-        message: 'The directory returned HTTP 503.',
+        message: 'The directory returned HTTP 503. Service unavailable. Retry later.',
+        details: { status: 503, reason: 'service_unavailable' },
         retryable: true,
       },
     });
@@ -569,3 +572,24 @@ describe('Directory commands', () => {
     expect(output.join('')).not.toContain('private directory failure');
   });
 });
+
+it.each(['search', 'suggest', 'discover'])(
+  'reports oversized directory responses during %s without replay',
+  async (command) => {
+    const transport = vi.fn(() =>
+      Promise.resolve(new Response(new Uint8Array(524289), { headers: { 'content-type': 'application/json' } })),
+    );
+    const resource = new OdpResource('production', transport);
+    const cli = command === 'discover' ? createOfferingsCli(resource) : createDirectoryCli(resource);
+    const exit = vi.fn();
+    const output: string[] = [];
+    await cli.serve([command, 'gpu', '--format', 'json'], { exit, stdout: (chunk) => output.push(chunk) });
+    expect(JSON.parse(output.join(''))).toMatchObject({
+      code: 'DIRECTORY_RESPONSE_TOO_LARGE',
+      details: { reason: 'response_too_large' },
+      retryable: false,
+    });
+    expect(exit).toHaveBeenCalledWith(1);
+    expect(transport).toHaveBeenCalledTimes(1);
+  },
+);

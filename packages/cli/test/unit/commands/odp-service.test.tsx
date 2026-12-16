@@ -262,7 +262,20 @@ describe('ODP Service and Collection commands', () => {
         caught = error;
       }
       expect(caught).toBeInstanceOf(OdpCommandError);
-      expect(caught).toMatchObject({ detail: { code, message: 'Inspection failed.', retryable } });
+      expect(caught).toMatchObject({ detail: { code, retryable } });
+      if (!(caught instanceof OdpCommandError)) throw caught;
+      expect(caught.detail.message).not.toContain('private diagnostic');
+      if (status !== undefined) {
+        expect(caught.detail.details?.status).toBe(status);
+        expect(caught.detail.message).toContain('HTTP ' + String(status));
+      } else if (kind === 'response_too_large') {
+        expect(caught.detail.message).toContain('smaller response');
+      } else if (kind === 'invalid_json' || kind === 'invalid_media_type' || kind === 'validation_failed') {
+        expect(caught.detail.details?.reason).toBe(kind);
+        expect(caught.detail.message).toContain('Invalid Service document');
+      } else {
+        expect(caught.detail.message).toBe('Inspection failed.');
+      }
     },
   );
 

@@ -9,6 +9,9 @@ import {
   type OdpServiceOptions,
   OdpInspectionError,
   OdpRequestError,
+  OdpResponseTooLargeError,
+  DirectoryRequestError,
+  DirectoryResponseTooLargeError,
   TapSigningError,
   type PageEnvelope,
   type ServiceInspection,
@@ -31,7 +34,13 @@ import {
   collectionSearchArgs,
   collectionSearchOptions,
 } from './schema.js';
-import { executeOdpCommand, OdpCommandError, odpCommandError } from './command.js';
+import {
+  executeOdpCommand,
+  OdpCommandError,
+  odpCommandError,
+  httpReadFailure,
+  oversizedReadFailure,
+} from './command.js';
 import {
   absoluteReference,
   Continuation,
@@ -157,16 +166,39 @@ export function odpServiceFailure(
       response_too_large: 'ODP_INSPECT_RESPONSE_TOO_LARGE',
       validation_failed: 'ODP_INSPECT_DOCUMENT_INVALID',
     };
-    return odpCommandError({
-      code: inspectionCode ?? codes[error.code],
-      message,
-      retryable:
-        error.code === 'aborted' ||
-        (error.code === 'http_error' && (error.status === undefined || error.status === 429 || error.status >= 500)),
-    });
+    const code = inspectionCode ?? codes[error.code];
+    if (error.code === 'http_error' && error.status !== undefined)
+      return httpReadFailure(code, error.status, 'Service');
+    if (error.code === 'response_too_large') return oversizedReadFailure(code, 'Service');
+    if (error.code === 'invalid_json' || error.code === 'invalid_media_type' || error.code === 'validation_failed')
+      return odpCommandError({
+        code,
+        details: { reason: error.code },
+        message: 'Invalid Service document. Ask the provider to check its format and content type.',
+        retryable: false,
+      });
+    return odpCommandError({ code, message, retryable: error.code === 'aborted' || error.code === 'http_error' });
   }
-  if (error instanceof OdpRequestError) {
-    return odpCommandError({ code: 'ODP_SERVICE_HTTP_ERROR', message, retryable: error.retryable });
+  if (error instanceof OdpRequestError) return httpReadFailure('ODP_SERVICE_HTTP_ERROR', error.status, 'Service');
+  if (error instanceof DirectoryRequestError) return httpReadFailure(fallbackCode, error.status, 'directory');
+  if (error instanceof DirectoryResponseTooLargeError)
+    return oversizedReadFailure('DIRECTORY_RESPONSE_TOO_LARGE', 'directory');
+  if (error instanceof OdpResponseTooLargeError)
+    return oversizedReadFailure('ODP_SERVICE_RESPONSE_TOO_LARGE', 'Service');
+  if (
+    error instanceof SyntaxError ||
+    (error instanceof Error &&
+      error.name === 'OdpValidationError' &&
+      'documentType' in error &&
+      typeof error.documentType === 'string' &&
+      ['Collection', 'Offering', 'page envelope', 'Offering search response'].includes(error.documentType))
+  ) {
+    return odpCommandError({
+      code: 'ODP_SERVICE_RESPONSE_INVALID',
+      details: { reason: 'invalid_response' },
+      message: 'The Service returned an invalid ODP response. Ask the provider to check the document.',
+      retryable: false,
+    });
   }
   return odpCommandError({ code: fallbackCode, message, retryable: false });
 }
