@@ -50,8 +50,10 @@ export type { PublicDocumentFetch } from './openapi/public-fetch.js';
 export {
   OdpResource,
   DirectoryRequestError,
+  DirectoryResponseTooLargeError,
   OdpInspectionError,
   OdpRequestError,
+  OdpResponseTooLargeError,
   PAYMENT_OPTIONS,
   type Collection,
   type CollectionGetOptions,
@@ -87,6 +89,7 @@ export {
   type ResolvedSortDefinition,
   type SearchCapabilityCatalog,
   type ServiceInspection,
+  type ServiceOfferingResult,
   type TerseCollection,
   type TerseOffering,
 } from './odp.js';

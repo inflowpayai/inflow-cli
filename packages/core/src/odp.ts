@@ -5,7 +5,8 @@ import {
   type FederatedOfferingSearchRequest,
   type FederatedDiscoveryEvent,
   type InspectServiceOptions,
-  type OdpAgent,
+  type OdpDiscoveryAgent,
+  type ServiceOfferingResult,
   type OdpServiceClient,
   type OdpServiceClientOptions,
   type ServiceInspection,
@@ -25,8 +26,8 @@ import { InflowTransportError } from './errors.js';
 import { sanitizeDeep } from './utils/sanitize-text.js';
 
 export { PAYMENT_OPTIONS } from '@offering-protocol/core';
-export { OdpInspectionError, OdpRequestError } from '@offering-protocol/agent';
-export { DirectoryRequestError } from '@offering-protocol/directory';
+export { OdpInspectionError, OdpRequestError, OdpResponseTooLargeError } from '@offering-protocol/agent';
+export { DirectoryRequestError, DirectoryResponseTooLargeError } from '@offering-protocol/directory';
 
 export type {
   DirectoryResult,
@@ -54,6 +55,7 @@ export type {
   SearchCapabilityCatalog,
   ResolvedAction,
   ServiceInspection,
+  ServiceOfferingResult,
 } from '@offering-protocol/agent';
 export type {
   Collection,
@@ -92,6 +94,7 @@ export interface IOdpResource {
   continueSearchServices(next: string, options?: DirectoryIterationOptions): DirectorySearchSequence;
   suggestServices(request: DirectorySuggestionRequest): Promise<string[]>;
   searchOfferingsAcrossServices(request?: FederatedOfferingSearchRequest): AsyncIterable<FederatedDiscoveryEvent>;
+  searchOfferingsByService(request?: FederatedOfferingSearchRequest): AsyncIterable<ServiceOfferingResult>;
   inspect(options: OdpInspectOptions): Promise<ServiceInspection>;
   service(options: OdpServiceOptions): OdpServiceClient;
   withServiceTransport(options: OdpServiceTransportOptions): IOdpResource;
@@ -128,7 +131,7 @@ function discoveryTransport(transport: typeof globalThis.fetch): typeof globalTh
 export class OdpResource implements IOdpResource {
   readonly environment: InflowEnvironment;
   private readonly directory: DirectoryClient;
-  private readonly agent: OdpAgent;
+  private readonly agent: OdpDiscoveryAgent;
   private readonly transport: typeof globalThis.fetch;
   private readonly serviceTransport: typeof globalThis.fetch;
   private readonly inspectionTransport: typeof globalThis.fetch;
@@ -186,6 +189,10 @@ export class OdpResource implements IOdpResource {
 
   searchOfferingsAcrossServices(request?: FederatedOfferingSearchRequest): AsyncIterable<FederatedDiscoveryEvent> {
     return sanitizeIterable(this.agent.searchOfferingsAcrossServices(request));
+  }
+
+  searchOfferingsByService(request?: FederatedOfferingSearchRequest): AsyncIterable<ServiceOfferingResult> {
+    return sanitizeIterable(this.agent.searchOfferingsByService(request));
   }
 
   inspect(options: OdpInspectOptions): Promise<ServiceInspection> {

@@ -46,8 +46,10 @@ The package exposes three things:
      decodes a `WWW-Authenticate: Payment` header or a base64url credential / receipt.
    - `inflow.odp` (`IOdpResource`) — mixed Service/Collection `search`, `continueSearch`, and name `suggest` operations;
      Service-only `searchServices`, `continueSearchServices`, and `suggestServices`; Service inspection and catalog
-     clients, plus bounded multi-Service Offering discovery. The InFlow environment selects ODP production or sandbox;
-     the directory endpoint cannot be overridden.
+     clients, plus bounded multi-Service Offering discovery. `searchOfferingsAcrossServices` streams individual
+     Offerings and issues. `searchOfferingsByService` yields each Service's items and first-page refinement groups or a
+     scoped issue. The InFlow environment selects ODP production or sandbox. The directory endpoint cannot be
+     overridden.
 
    Every handle is sanitized through an ANSI-stripping Proxy so server-controlled strings can never carry terminal
    escape codes into the consumer. Stateful operations (`pay`, `inspect`, `auth.login`) return a `FlowRun<E>` whose

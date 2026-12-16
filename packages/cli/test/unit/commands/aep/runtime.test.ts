@@ -1,5 +1,6 @@
 import {
   AepStorage,
+  createTapFetch,
   Inflow,
   InflowApiError,
   MemoryStorage,
@@ -551,6 +552,121 @@ describe('AEP-aware seller transport', () => {
 });
 
 describe('AEP-aware ODP transport', () => {
+  async function storedCatalogCredential() {
+    const authStorage = new MemoryStorage();
+    const storage = new AepStorage(authStorage, {
+      platformOrigin: 'https://platform.example',
+      userId: 'user-1',
+    });
+    await storage.credentials().saveCredential({
+      credential: {
+        access_token: 'stored-token',
+        credential_id: 'cred-1',
+        expires_at: '2999-01-01T00:00:00.000Z',
+        scopes: [],
+        token_type: 'Bearer',
+      },
+      credentialId: 'cred-1',
+      expiresAt: '2999-01-01T00:00:00.000Z',
+      grantType: 'oauth-bearer',
+      issuedAt: '2026-01-01T00:00:00.000Z',
+      serviceDid: 'did:web:seller.test',
+    });
+    return authStorage;
+  }
+
+  it('hands off a scoped ODP search through AEP and TAP once with the stored credential', async () => {
+    const authStorage = await storedCatalogCredential();
+    const client = inflow();
+    const calls: Request[] = [];
+    const fetch: typeof globalThis.fetch = (input, init) => {
+      const request = new Request(input, init);
+      calls.push(request);
+      const path = new URL(request.url).pathname;
+      if (path === '/.well-known/odp')
+        return Promise.resolve(
+          Response.json(
+            {
+              odp_version: '1.0',
+              name: 'Compute',
+              description: 'Compute catalog',
+              language: 'en',
+              localizations: ['en'],
+              protocols: { enrollment: [{ name: 'aep' }] },
+              http: { endpoint_base: '/odp' },
+              operations: ['list-offerings', 'get-offering', 'search-offerings'].map((name) => ({
+                name,
+                authentication: name === 'search-offerings' ? 'required' : 'not-required',
+              })),
+            },
+            { headers: { 'content-type': 'application/odp+json' } },
+          ),
+        );
+      if (path === '/.well-known/aep')
+        return Promise.resolve(
+          Response.json(OAUTH_INSPECT_DOCUMENT, { headers: { 'content-type': 'application/aep+json' } }),
+        );
+      if (path === '/openapi.json')
+        return Promise.resolve(
+          Response.json({ ...OAUTH_OPENAPI_DOCUMENT, paths: { '/odp/offerings/search': { post: {} } } }),
+        );
+      if (path === '/odp/offerings/search')
+        return Promise.resolve(
+          Response.json({ odp_version: '1.0', items: [] }, { headers: { 'content-type': 'application/odp+json' } }),
+        );
+      throw new Error('Unexpected request');
+    };
+    const signature = {
+      created: 1,
+      expires: 301,
+      keyid: 'key',
+      nonce: 'nonce',
+      signature: 'sig2=:value:',
+      signatureInput: 'sig2=("@method")',
+    };
+    const finalize = vi.fn().mockResolvedValue(signature);
+    const tapFetch = createTapFetch({
+      capabilities: { get: vi.fn(), has: () => Promise.resolve(true) },
+      tap: {
+        canSign: () => true,
+        sign: () => Promise.resolve({ ...signature, signingRequestId: 'request' }),
+        finalize,
+      },
+      operation: 'odp.browse',
+      fetch,
+    });
+    const cachePartition = await aepCachePartition(authStorage, client);
+    if (!cachePartition) throw new Error('Missing credential owner');
+    const service = client.odp
+      .withServiceTransport({
+        cachePartition,
+        inspectionTransport: tapFetch,
+        transport: createAepAwareFetch({
+          authStorage,
+          context: context(),
+          inflow: client,
+          fetch: tapFetch,
+          aepReadFetch: fetch,
+          aepWriteFetch: fetch,
+          timeout: 30,
+        }),
+      })
+      .service({ serviceUrl: 'https://seller.test' });
+    const pages = [];
+    for await (const page of service.searchOfferings({ query: 'café', collection_id: 'gpu' }).pages) pages.push(page);
+    expect(pages).toEqual([{ odp_version: '1.0', items: [] }]);
+    expect(calls.filter((r) => r.method !== 'GET').map((r) => r.url.split('?')[0])).toEqual([
+      'https://seller.test/odp/offerings/search',
+    ]);
+    const search = calls.find((r) => r.method === 'POST');
+    expect(search?.headers.get('AEP-Authorization')).toBe('Bearer stored-token');
+    expect(search?.headers.get('Signature')).toBe(signature.signature);
+    expect(search?.headers.get('Content-Digest')).toMatch(/^sha-256=:/);
+    expect(finalize).toHaveBeenCalledOnce();
+    expect(await search?.json()).toMatchObject({ query: 'café', collection_id: 'gpu' });
+    expect(calls.filter((r) => r !== search).every((r) => !r.headers.has('AEP-Authorization'))).toBe(true);
+  });
+
   it('rejects a consumed-body risk before sending a Request without replayable input', async () => {
     const fetch = vi.fn<typeof globalThis.fetch>();
     const transport = createAepAwareFetch({
@@ -598,25 +714,7 @@ describe('AEP-aware ODP transport', () => {
   )(
     'uses a stored credential while preserving $kind request data: $body (custom fetch: $customFetch)',
     async ({ body, kind, customFetch }) => {
-      const authStorage = new MemoryStorage();
-      const storage = new AepStorage(authStorage, {
-        platformOrigin: 'https://platform.example',
-        userId: 'user-1',
-      });
-      await storage.credentials().saveCredential({
-        credential: {
-          access_token: 'stored-token',
-          credential_id: 'cred-1',
-          expires_at: '2999-01-01T00:00:00.000Z',
-          scopes: [],
-          token_type: 'Bearer',
-        },
-        credentialId: 'cred-1',
-        expiresAt: '2999-01-01T00:00:00.000Z',
-        grantType: 'oauth-bearer',
-        issuedAt: '2026-01-01T00:00:00.000Z',
-        serviceDid: 'did:web:seller.test',
-      });
+      const authStorage = await storedCatalogCredential();
       const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
         const url = requestUrl(input);
         if (url === 'https://seller.test/.well-known/aep') {
