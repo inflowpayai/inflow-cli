@@ -37,6 +37,7 @@ import {
   type LocalVaultDaemonClientOptions,
 } from './commands/vault/index.js';
 import { createX402Cli } from './commands/x402/index.js';
+import { renderFullManifest } from './manifest.js';
 import { authenticatedApiError } from './utils/api-error.js';
 import { shouldEnsureVaultDaemonForMcpTool } from './mcp-metadata.js';
 import {
@@ -49,6 +50,7 @@ import {
   commandPath,
   isAgentInvocation,
   isPublicDocumentInspect,
+  manifestMode,
   normalizeFormatAssignments,
   shouldConfigureOdpServiceTransport,
   shouldReconcileVaultDaemon,
@@ -185,6 +187,7 @@ async function main(): Promise<void> {
   const verbose = extractBooleanFlag('--verbose');
   normalizeFormatAssignments(process.argv);
   showDirectorySearchHelpForEmptyInput(process.argv);
+  const manifest = manifestMode(process.argv);
   const isAgent = isAgentInvocation(process.argv, process.stdout.isTTY);
   const controlClient = new LocalVaultClient({
     expectedDaemon: { buildId: cliBuildId, cliVersion, executablePath: process.execPath },
@@ -320,7 +323,10 @@ async function main(): Promise<void> {
     }
   }
   const usesSavedApiKey =
-    apiKeyFromFlag !== undefined || apiKeyFromEnv !== undefined || isPublicDocumentInspect(process.argv)
+    manifest !== undefined ||
+    apiKeyFromFlag !== undefined ||
+    apiKeyFromEnv !== undefined ||
+    isPublicDocumentInspect(process.argv)
       ? false
       : hasSavedApiKey();
   const apiKey = apiKeyFromFlag ?? apiKeyFromEnv;
@@ -341,7 +347,7 @@ async function main(): Promise<void> {
           ? 'saved'
           : undefined;
 
-  const savedConnection = readSavedConnection();
+  const savedConnection = manifest === undefined ? readSavedConnection() : {};
 
   const rawEnvironment =
     environmentFromFlag ??
@@ -383,7 +389,7 @@ async function main(): Promise<void> {
     ...(apiKey !== undefined ? { apiKey } : usesSavedApiKey ? { apiKey: savedApiKey } : {}),
   });
 
-  if (isAgent) {
+  if (isAgent && manifest === undefined) {
     let signaled = false;
     const onSignal = (signal: NodeJS.Signals): void => {
       if (signaled) return;
@@ -444,7 +450,7 @@ async function main(): Promise<void> {
   const backgroundUpdateProbe = makeBackgroundUpdateProbe(cliName, cliVersion);
   let updateProbe: UpdateProbe = backgroundUpdateProbe;
 
-  if (!isAgent && process.stdout.isTTY) {
+  if (manifest === undefined && !isAgent && process.stdout.isTTY) {
     const snapshot = await backgroundUpdateProbe({ polling: false });
     updateProbe = makeFrozenUpdateProbe(snapshot);
     if (snapshot) {
@@ -527,7 +533,8 @@ async function main(): Promise<void> {
     }),
   );
 
-  await cli.serve();
+  if (manifest === 'full') process.stdout.write(await renderFullManifest(cli, process.argv.slice(2)));
+  else await cli.serve();
   if (!process.argv.includes('--mcp')) {
     closeControlClient();
     process.off('exit', closeControlClient);

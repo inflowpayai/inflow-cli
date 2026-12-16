@@ -1,7 +1,9 @@
-import { describe, expect, it } from 'vitest';
+import { Cli } from 'incur';
+import { describe, expect, it, vi } from 'vitest';
 import {
   commandPath,
   isAgentInvocation,
+  manifestMode,
   normalizeFormatAssignments,
   shouldConfigureOdpServiceTransport,
   shouldReconcileVaultDaemon,
@@ -327,5 +329,35 @@ describe('vault startup decisions', () => {
         );
       }
     }
+  });
+});
+
+describe('manifest-only invocations', () => {
+  it.each(['--llms', '--llms-full'])('bypasses credential preparation only for %s metadata', async (flag) => {
+    const args = argv('odp', 'offerings', 'search', flag, '--format', 'json');
+    expect(shouldConfigureOdpServiceTransport(args)).toBe(false);
+    expect(shouldStartVaultDaemon(args)).toBe(false);
+    expect(shouldUnlockVault(args)).toBe(false);
+    expect(shouldReconcileVaultDaemon(args)).toBe(false);
+
+    const executable = argv('odp', 'offerings', 'search', '--filter-output', flag);
+    expect(shouldConfigureOdpServiceTransport(executable)).toBe(true);
+    expect(shouldStartVaultDaemon(executable)).toBe(true);
+    expect(shouldUnlockVault(executable)).toBe(true);
+    expect(shouldReconcileVaultDaemon(executable)).toBe(true);
+    const run = vi.fn(() => ({ result: 1 }));
+    const cli = Cli.create('inflow').command('sample', { run });
+    await cli.serve(['sample', flag], { exit: vi.fn(), stdout: vi.fn() });
+    expect(run).not.toHaveBeenCalled();
+    await cli.serve(['sample', '--filter-output', flag], { exit: vi.fn(), stdout: vi.fn() });
+    expect(run).toHaveBeenCalledOnce();
+  });
+  it('keeps server mode and option values out of the manifest path', () => {
+    expect(manifestMode(argv('--llms-full', '--mcp'))).toBeUndefined();
+    expect(manifestMode(argv('--format', '--llms-full'))).toBeUndefined();
+    expect(manifestMode(argv('--token-limit', '--llms'))).toBeUndefined();
+    expect(manifestMode(argv('--token-offset', '--llms-full'))).toBeUndefined();
+    expect(manifestMode(argv('--filter-output', '--llms-full', '--llms'))).toBe('index');
+    expect(manifestMode(argv('--llms-full=true'))).toBeUndefined();
   });
 });

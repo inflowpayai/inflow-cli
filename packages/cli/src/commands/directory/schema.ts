@@ -2,6 +2,7 @@ import { z } from 'incur';
 import { PAYMENT_FILTERS } from '../odp/payments.js';
 import { directoryServiceOutput, operationOutput, paymentProtocolOutput, protocolsOutput } from '../odp/schema.js';
 
+const facetCount = z.number().describe('Directory matches for this facet value.');
 const namedProtocol = z.object({ name: z.string() });
 const service = directoryServiceOutput
   .partial()
@@ -50,7 +51,9 @@ export const directorySearchOutput = z
             .describe('Unsupported directory result type, retained without interpretation.'),
         ]),
       )
-      .describe('Service, Collection, or unsupported results.'),
+      .describe(
+        'Indexed Services and Collections, plus unsupported results. Use service.service_origin on supported results to inspect a catalog.',
+      ),
     next: z.string().optional().describe('Opaque continuation URL; pass as --next.'),
     issues: z
       .array(z.object({ index: z.number(), message: z.string() }))
@@ -58,22 +61,22 @@ export const directorySearchOutput = z
       .describe('Rejected result positions in the original directory page.'),
     facets: z
       .object({
-        keywords: z.array(z.object({ value: z.string(), count: z.number() })).optional(),
-        enrollment: z.array(z.object({ value: namedProtocol, count: z.number() })).optional(),
-        trust: z.array(z.object({ value: namedProtocol, count: z.number() })).optional(),
-        payments: z.array(z.object({ value: paymentProtocolOutput, count: z.number() })).optional(),
+        keywords: z.array(z.object({ value: z.string(), count: facetCount })).optional(),
+        enrollment: z.array(z.object({ value: namedProtocol, count: facetCount })).optional(),
+        trust: z.array(z.object({ value: namedProtocol, count: facetCount })).optional(),
+        payments: z.array(z.object({ value: paymentProtocolOutput, count: facetCount })).optional(),
         payment_options: z
-          .array(z.object({ value: z.object({ name: z.string(), option: z.string() }), count: z.number() }))
+          .array(z.object({ value: z.object({ name: z.string(), option: z.string() }), count: facetCount }))
           .optional(),
-        operations: z.array(z.object({ value: operationOutput, count: z.number() })).optional(),
+        operations: z.array(z.object({ value: operationOutput, count: facetCount })).optional(),
       })
       .optional()
-      .describe('Available filters and matching result counts.'),
+      .describe('Directory facets count indexed matches. Use odp offerings search --refinement for Offering counts.'),
   })
   .meta({ additionalProperties: true });
 
 export const directorySuggestOutput = z.object({
-  items: z.array(z.string()).describe('Matching Service and Collection names; empty when no suggestions match.'),
+  items: z.array(z.string()).describe('Names only. Use directory search for records, origins and facets.'),
 });
 
 const operation = z.enum([
@@ -92,13 +95,13 @@ export const directorySearchArgs = z.object({
     .trim()
     .min(1, 'Enter nonblank search text.')
     .optional()
-    .describe('Optional free-text Service and Collection query.'),
+    .describe('Start with directory text or a filter, or resume a page with --next.'),
 });
 
 export const directorySearchOptions = z.object({
   keyword: z.array(z.string()).default([]).describe('Repeatable Service keyword filter.'),
   limit: z.number().int().min(1).max(100).optional().describe('Maximum directory results requested.'),
-  next: z.string().optional().describe('Opaque continuation URL from an earlier directory response.'),
+  next: z.string().optional().describe('Resume directory search without a query, filters or --limit.'),
   operation: z.array(operation).default([]).describe('Filter by an advertised ODP operation. Repeatable.'),
   payment: z
     .array(z.enum(PAYMENT_FILTERS))
