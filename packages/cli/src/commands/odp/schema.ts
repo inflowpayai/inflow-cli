@@ -247,6 +247,7 @@ export const offeringOutput = z.object({
       issues: z
         .array(
           z.object({
+            code: z.literal('response_too_large').optional(),
             scope: z.enum(['attribute_schema', 'attributes', 'action']),
             message: z.string(),
             action_id: z.string().optional(),
@@ -267,7 +268,12 @@ export const capabilitiesOutput = z.object({
     .describe('Resolved sort definitions and their filters.'),
   issues: z
     .array(
-      z.object({ scope: z.enum(['service', 'collection']), kind: z.enum(['filters', 'sorts']), message: z.string() }),
+      z.object({
+        code: z.literal('response_too_large').optional(),
+        scope: z.enum(['service', 'collection']),
+        kind: z.enum(['filters', 'sorts']),
+        message: z.string(),
+      }),
     )
     .describe('Search definition issues.'),
 });
@@ -288,6 +294,8 @@ export const discoveryOutput = z.object({
         service_origin: z.string(),
         service_id: z.string().optional(),
         code: z.enum([
+          'ODP_DISCOVERY_RESPONSE_INVALID',
+          'ODP_DISCOVERY_RESPONSE_TOO_LARGE',
           'ODP_DISCOVERY_REQUEST_REJECTED',
           'ODP_DISCOVERY_ACCESS_DENIED',
           'ODP_DISCOVERY_NOT_FOUND',

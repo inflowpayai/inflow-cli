@@ -525,6 +525,17 @@ an initial catalog endpoint. An unsupported operation returns `ODP_OPERATION_NOT
 operations, and identifies the corresponding list command when listing is a valid alternative to search. Opaque
 continuations remain bound to the operation that produced them and resume without a new capability decision.
 
+Direct catalog HTTP errors use `ODP_SERVICE_HTTP_ERROR` and directory search and suggestion HTTP errors use
+`DIRECTORY_HTTP_ERROR`. Structured errors include `details.status` and `details.reason`. Check access for
+`access_denied` (401 or 403), check identifiers for `not_found` (404), and correct parameters for `request_rejected`
+(400 or 422). Wait before retrying `rate_limited` (429) or `service_unavailable` (5xx). Other statuses use `http_error`.
+The CLI does not automatically replay these requests.
+
+An invalid catalog response returns `ODP_SERVICE_RESPONSE_INVALID` when the failure identifies malformed JSON or invalid
+response metadata. Size limits return `ODP_SERVICE_RESPONSE_TOO_LARGE` or `DIRECTORY_RESPONSE_TOO_LARGE`. Ask the
+provider to correct or reduce the document. Search capability and Offering component issues include
+`code: "response_too_large"` when a supporting document exceeds its limit.
+
 ### `odp collections`
 
 ```bash
@@ -568,6 +579,14 @@ equality without counts. Direct search rejects counts for resolved filters witho
 filter catalog is complete and nonempty. If the Service omits `get-collection`, scoped searches check Service-wide
 filters and leave unknown identifiers to the Service. In human output, “at least” marks a lower bound on a count.
 
+Direct search checks each resolved filter's operator and value even if another definition source fails. It rejects
+unknown filter or sort identifiers only when the corresponding catalog is complete and nonempty for the requested scope.
+A failed filter source leaves unrelated sorts usable. An unknown filter, unsupported operator, invalid value or unknown
+sort returns `ODP_FILTER_UNSUPPORTED`, `ODP_FILTER_OPERATOR_UNSUPPORTED`, `ODP_FILTER_VALUE_INVALID` or
+`ODP_SORT_UNSUPPORTED` with exit status 2 before the search is submitted. Use a boolean for `exists`, 1 to 100 unique
+typed values for `in`, and one typed value for other operators. Decimal values are strings. The Service evaluates
+unresolved constraints when definitions are incomplete.
+
 Continuations are passed back to the Service SDK unchanged through `--next` and cannot be combined with a new search.
 
 `offerings discover` first selects Services through the canonical directory and then queries each Service's own ODP
@@ -594,6 +613,8 @@ command failures still produce a command error.
 | `ODP_DISCOVERY_RATE_LIMITED`        | Retry later.                                                      |
 | `ODP_DISCOVERY_SERVICE_UNAVAILABLE` | Retry later.                                                      |
 | `ODP_DISCOVERY_TRANSPORT_FAILED`    | Check connectivity before retrying.                               |
+| `ODP_DISCOVERY_RESPONSE_INVALID`    | Ask the provider to check the returned ODP document.              |
+| `ODP_DISCOVERY_RESPONSE_TOO_LARGE`  | Ask the provider for a smaller response.                          |
 | `ODP_DISCOVERY_FAILED`              | Inspect the Service directly.                                     |
 
 ### `odp actions`

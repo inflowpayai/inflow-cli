@@ -188,11 +188,11 @@ export class OdpResource implements IOdpResource {
   }
 
   searchOfferingsAcrossServices(request?: FederatedOfferingSearchRequest): AsyncIterable<FederatedDiscoveryEvent> {
-    return sanitizeIterable(this.agent.searchOfferingsAcrossServices(request));
+    return sanitizeDiscovery(this.agent.searchOfferingsAcrossServices(request));
   }
 
   searchOfferingsByService(request?: FederatedOfferingSearchRequest): AsyncIterable<ServiceOfferingResult> {
-    return sanitizeIterable(this.agent.searchOfferingsByService(request));
+    return sanitizeDiscovery(this.agent.searchOfferingsByService(request));
   }
 
   inspect(options: OdpInspectOptions): Promise<ServiceInspection> {
@@ -223,6 +223,19 @@ function sanitizeSequence<Item>(sequence: DirectorySearchSequence<Item>): Direct
     items: sanitizeIterable(sequence.items),
     pages: sanitizeIterable(sequence.pages),
   };
+}
+
+async function* sanitizeDiscovery<Event extends FederatedDiscoveryEvent | ServiceOfferingResult>(
+  source: AsyncIterable<Event>,
+): AsyncIterable<Event> {
+  for await (const event of source) {
+    // A native SyntaxError loses its non-enumerable name during recursive sanitization.
+    if (event.type === 'issue' && event.issue.cause instanceof SyntaxError) {
+      yield sanitizeDeep({ ...event, issue: { message: 'Invalid Service JSON.', cause: { name: 'SyntaxError' } } });
+    } else {
+      yield sanitizeDeep(event);
+    }
+  }
 }
 
 function sanitizeIterable<Value>(source: AsyncIterable<Value>): AsyncIterable<Value> {

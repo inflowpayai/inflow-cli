@@ -11,7 +11,7 @@ import {
   type ServiceInspection,
   type TerseOffering,
 } from '@inflowpayai/inflow-core';
-import { Cli, type z } from 'incur';
+import { Cli, z } from 'incur';
 import { Box, Text } from 'ink';
 import React from 'react';
 import { odpServiceFailure, requireServiceOperation } from './service.js';
@@ -197,6 +197,81 @@ export async function runOfferingList(
   }
 }
 
+const filterScalars = {
+  boolean: z.boolean(),
+  integer: z.number().refine(Number.isInteger),
+  number: z.number(),
+  decimal: z.string().regex(/^-?(?:0|[1-9]\d*)(?:\.\d+)?$/),
+  string: z.string(),
+  date: z.iso.date(),
+  'date-time': z.iso.datetime({ offset: true }).refine((value) => /T\d\d:\d\d:\d\d/.test(value)),
+} satisfies Record<FilterDefinition['type'], z.ZodType>;
+
+function validFilterValue(type: FilterDefinition['type'], operator: string, value: unknown): boolean {
+  if (operator === 'exists') return typeof value === 'boolean';
+  const scalar = filterScalars[type];
+  if (operator !== 'in') return scalar.safeParse(value).success;
+  return (
+    Array.isArray(value) &&
+    value.length >= 1 &&
+    value.length <= 100 &&
+    new Set(value).size === value.length &&
+    value.every((item) => scalar.safeParse(item).success)
+  );
+}
+
+function validateSearchConstraints(
+  input: OfferingPageInput,
+  catalog: SearchCapabilityCatalog,
+  canResolveScope: boolean,
+): void {
+  const { filters, sorts, issues } = catalog;
+  const rejectUnknownFilter = canResolveScope && filters.size > 0 && !issues.some((issue) => issue.kind === 'filters');
+  const unsupported = input.refinements.filter((id) => {
+    const filter = filters.get(id);
+    return filter === undefined ? rejectUnknownFilter : filter.refinable !== true;
+  });
+  if (unsupported.length > 0) {
+    return inputFailure(
+      'ODP_REFINEMENT_UNSUPPORTED',
+      `Unsupported refinement counts for ${unsupported.map((id) => JSON.stringify(id)).join(', ')}. Remove the corresponding --refinement options or use a supported --filter instead.`,
+    );
+  }
+  for (const expression of input.filters) {
+    const filter = record(expression);
+    const id = filter?.['id'];
+    const operator = filter?.['operator'];
+    const definition = typeof id === 'string' ? filters.get(id) : undefined;
+    if (!definition) {
+      if (!rejectUnknownFilter) continue;
+      return inputFailure(
+        'ODP_FILTER_UNSUPPORTED',
+        'Unknown --filter id. Check the available filters with odp offerings capabilities.',
+      );
+    }
+    if (typeof operator !== 'string' || !definition.operators.some((candidate) => candidate === operator))
+      return inputFailure(
+        'ODP_FILTER_OPERATOR_UNSUPPORTED',
+        'Unsupported --filter operator. Use an operator advertised for this filter.',
+      );
+    if (!validFilterValue(definition.type, operator, filter?.['value'])) {
+      const expected =
+        operator === 'exists'
+          ? 'a boolean'
+          : operator === 'in'
+            ? `an array of 1 to 100 distinct ${definition.type} values`
+            : `a single ${definition.type} value`;
+      return inputFailure('ODP_FILTER_VALUE_INVALID', `Invalid --filter value. Supply ${expected}.`);
+    }
+  }
+  const rejectUnknownSort = canResolveScope && sorts.size > 0 && !issues.some((issue) => issue.kind === 'sorts');
+  if (input.sort !== undefined && rejectUnknownSort && !sorts.has(input.sort))
+    return inputFailure(
+      'ODP_SORT_UNSUPPORTED',
+      'Unknown --sort id. Check the available sorts with odp offerings capabilities.',
+    );
+}
+
 export async function runOfferingSearch(
   resource: OfferingResource,
   input: OfferingPageInput,
@@ -234,22 +309,10 @@ export async function runOfferingSearch(
           : 'inflow odp offerings list <service> --collection-id <collection-id>',
       operation: input.collectionId === undefined ? 'list-offerings' : 'list-collection-offerings',
     });
-    if (input.refinements.length > 0) {
-      const canResolveScope = input.collectionId === undefined || operations.includes('get-collection');
-      const { filters, issues } = await service.getOfferingSearchCapabilities(
-        canResolveScope ? input.collectionId : undefined,
-      );
-      const rejectUnknown = canResolveScope && filters.size > 0 && !issues.some((issue) => issue.kind === 'filters');
-      const unsupported = input.refinements.filter((id) => {
-        const filter = filters.get(id);
-        return filter === undefined ? rejectUnknown : filter.refinable !== true;
-      });
-      if (unsupported.length > 0) {
-        return inputFailure(
-          'ODP_REFINEMENT_UNSUPPORTED',
-          `Unsupported refinement counts for ${unsupported.map((id) => JSON.stringify(id)).join(', ')}. Remove the corresponding --refinement options or use a supported --filter instead.`,
-        );
-      }
+    const canResolveScope = input.collectionId === undefined || operations.includes('get-collection');
+    if (input.refinements.length > 0 || input.filters.length > 0 || input.sort !== undefined) {
+      const catalog = await service.getOfferingSearchCapabilities(canResolveScope ? input.collectionId : undefined);
+      validateSearchConstraints(input, catalog, canResolveScope);
     }
     const page = await firstPage(
       service.searchOfferings({
@@ -284,7 +347,15 @@ export async function runOfferingCapabilities(
     const catalog = await client(resource, service, language).getOfferingSearchCapabilities(collectionId);
     return {
       filters: [...catalog.filters.values()].map(resolvedFilter),
-      issues: catalog.issues,
+      issues: catalog.issues.map(({ scope, kind, code }) => ({
+        scope,
+        kind,
+        ...(code === undefined ? {} : { code }),
+        message:
+          code === 'response_too_large'
+            ? 'The definition source exceeds the size limit. Ask the provider for a smaller response.'
+            : 'Could not resolve these definitions. Check the advertised source.',
+      })),
       service_origin: serviceOrigin(service),
       sorts: [...catalog.sorts.values()].map((sort) => ({ ...sort, filters: sort.filters.map(resolvedFilter) })),
     };
@@ -321,7 +392,19 @@ export async function runOfferingGet(
     const serviceClient = client(resource, service, language);
     await requireServiceOperation(serviceClient, 'get-offering');
     const offering = await serviceClient.getOffering(id, { representation: 'full' });
-    return { offering, service_origin: serviceOrigin(service) };
+    const issues = offering.issues?.map(({ scope, action_id, code }) => ({
+      scope,
+      ...(action_id === undefined ? {} : { action_id }),
+      ...(code === undefined ? {} : { code }),
+      message:
+        code === 'response_too_large'
+          ? 'The supporting document exceeds the size limit. Ask the provider for a smaller response.'
+          : 'Could not resolve this Offering component. Check the advertised document.',
+    }));
+    return {
+      offering: issues === undefined ? offering : { ...offering, issues },
+      service_origin: serviceOrigin(service),
+    };
   } catch (error) {
     return odpServiceFailure(error, 'ODP_OFFERING_GET_FAILED', 'ODP Offering retrieval failed.', 'ODP_INSPECT_FAILED');
   }
@@ -333,6 +416,27 @@ function discoveryFailure(cause: unknown): Pick<DiscoveryIssue, 'code' | 'messag
   const error = record(cause);
   const name = error?.['name'];
   const status = error?.['status'];
+  const code = error?.['code'];
+  if (name === 'OdpResponseTooLargeError' || (name === 'OdpInspectionError' && code === 'response_too_large'))
+    return {
+      code: 'ODP_DISCOVERY_RESPONSE_TOO_LARGE',
+      message: 'The Service response exceeds the size limit. Ask the provider for a smaller response.',
+      retryable: false,
+    };
+  if (
+    name === 'SyntaxError' ||
+    (name === 'OdpValidationError' &&
+      (error?.['documentType'] === 'Offering search response' ||
+        error?.['documentType'] === 'page envelope' ||
+        error?.['documentType'] === 'Offering')) ||
+    (name === 'OdpInspectionError' &&
+      (code === 'invalid_json' || code === 'validation_failed' || code === 'invalid_media_type'))
+  )
+    return {
+      code: 'ODP_DISCOVERY_RESPONSE_INVALID',
+      message: 'The Service returned an invalid ODP response. Ask the provider to check the document.',
+      retryable: false,
+    };
   if (
     name === 'InflowTransportError' ||
     (name === 'OdpInspectionError' && error?.['code'] === 'http_error' && status === undefined)
@@ -350,7 +454,7 @@ function discoveryFailure(cause: unknown): Pick<DiscoveryIssue, 'code' | 'messag
         message: 'Check authentication and access to this Service.',
         retryable: false,
       };
-    if (status === 400)
+    if (status === 400 || status === 422)
       return {
         code: 'ODP_DISCOVERY_REQUEST_REJECTED',
         message: 'Check the requested constraints against the Service capabilities.',

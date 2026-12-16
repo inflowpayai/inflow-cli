@@ -33,11 +33,16 @@ function fixture(hosts: string[], last?: string) {
   const ready = new Promise<void>((resolve) => {
     release = resolve;
   });
-  const resource = new OdpResource('production', () => Promise.resolve(Response.json({ items }))).withServiceTransport({
-    inspectionTransport: (url) =>
-      new URL(url instanceof Request ? url.url : url).hostname === 'unreachable.example'
+  const directory = vi.fn(() => Promise.resolve(Response.json({ items })));
+  const inspections: string[] = [];
+  const resource = new OdpResource('production', directory).withServiceTransport({
+    inspectionTransport: (url) => {
+      const service = new URL(url instanceof Request ? url.url : url);
+      inspections.push(service.hostname);
+      return service.hostname === 'unreachable.example'
         ? Promise.reject(new TypeError('private inspection failure'))
-        : Promise.resolve(Response.json(document, { headers })),
+        : Promise.resolve(Response.json(document, { headers }));
+    },
     transport: async (input, init) => {
       const request = new Request(input, init);
       requests.push(request);
@@ -45,6 +50,15 @@ function fixture(hosts: string[], last?: string) {
       if (host === last) await ready;
       completed.push(host);
       release();
+      if (host === 'limited')
+        return new Response(new Uint8Array(16385), {
+          status: 429,
+          headers: { 'content-type': 'application/problem+json' },
+        });
+      if (host === 'malformed') return new Response('{"private":', { headers });
+      if (host === 'invalid') return Response.json({ odp_version: '1.0', items: 'private' }, { headers });
+      if (host === 'large') return new Response(new Uint8Array(524289), { headers });
+      if (host === 'declared') return new Response(null, { headers: { ...headers, 'content-length': '524289' } });
       if (host === 'offline')
         throw new TypeError('private network failure', {
           cause: Object.assign(new Error('private address'), { code: 'ECONNRESET' }),
@@ -137,7 +151,7 @@ function fixture(hosts: string[], last?: string) {
       else Object.defineProperty(process.stdout, 'isTTY', descriptor);
     }
   }
-  return { json, terminal, requests, resource, completed };
+  return { json, terminal, requests, resource, completed, directory, inspections };
 }
 
 describe('federated Offering discovery', () => {
@@ -283,6 +297,21 @@ describe('federated Offering discovery', () => {
     expect(await request.json()).toMatchObject({ query: 'gpu', ...expected });
   });
 
+  it('forwards scoped filters and sorts once per Service without capability preflight', async () => {
+    const { json, requests, directory, inspections } = fixture(['catalog', '403']);
+    const filter = { id: 'readonly', operator: 'eq', value: false };
+    const result = await json('--collection-id', 'compute', '--filter', JSON.stringify(filter), '--sort', 'first');
+    expect(directory).toHaveBeenCalledTimes(1);
+    expect(inspections.sort()).toEqual(['403.example', 'catalog.example']);
+    expect(result.issues).toMatchObject([{ service_id: '403', code: 'ODP_DISCOVERY_ACCESS_DENIED' }]);
+    expect(requests.map((r) => r.method + ' ' + r.url).sort()).toEqual([
+      'POST https://403.example/odp/offerings/search?representation=terse',
+      'POST https://catalog.example/odp/offerings/search?representation=terse',
+    ]);
+    for (const request of requests)
+      expect(await request.json()).toMatchObject({ collection_id: 'compute', filters: [filter], sort: 'first' });
+  });
+
   it('attributes a failure by origin when the directory supplies no Service identifier', async () => {
     const { json, terminal } = fixture(['missing-id']);
     const { issues } = await json();
@@ -291,6 +320,19 @@ describe('federated Offering discovery', () => {
     ]);
     expect(issues[0]).not.toHaveProperty('service_id');
     expect(await terminal()).toContain('https://missing-id.example');
+  });
+
+  it('attributes invalid and oversized results without guessing untyped failures', async () => {
+    const { json, requests } = fixture(['malformed', 'invalid', 'large', 'unknown', 'catalog']);
+    const result = await json();
+    expect(result.items).toHaveLength(1);
+    expect(result.issues).toMatchObject([
+      { service_id: 'malformed', code: 'ODP_DISCOVERY_RESPONSE_INVALID', retryable: false },
+      { service_id: 'invalid', code: 'ODP_DISCOVERY_RESPONSE_INVALID', retryable: false },
+      { service_id: 'large', code: 'ODP_DISCOVERY_RESPONSE_TOO_LARGE', retryable: false },
+      { service_id: 'unknown', code: 'ODP_DISCOVERY_FAILED', retryable: false },
+    ]);
+    expect(requests).toHaveLength(5);
   });
 
   it('keeps directory failure at command level', async () => {
@@ -321,5 +363,90 @@ describe('federated Offering discovery', () => {
     expect(mixed).toContain('A100 GPU');
     expect(mixed).toContain('Discovery incomplete');
     expect(mixed).toContain('Retry later');
+  });
+});
+
+describe('Service read failures', () => {
+  async function search(host: string, human = false) {
+    const { resource, requests } = fixture([]);
+    const output: string[] = [];
+    const exit = vi.fn();
+    const descriptor = Object.getOwnPropertyDescriptor(process.stdout, 'isTTY');
+    if (human) Object.defineProperty(process.stdout, 'isTTY', { configurable: true, value: true });
+    try {
+      await createOfferingsCli(resource).serve(
+        ['search', 'https://' + host + '.example', 'gpu', ...(human ? [] : ['--format', 'json'])],
+        { exit, stdout: (chunk) => output.push(chunk) },
+      );
+    } finally {
+      if (descriptor === undefined) Reflect.deleteProperty(process.stdout, 'isTTY');
+      else Object.defineProperty(process.stdout, 'isTTY', descriptor);
+    }
+    expect(exit).toHaveBeenCalledWith(1);
+    expect(requests.map((request) => request.method)).toEqual(['POST']);
+    expect(output.join('')).not.toContain('private');
+    return output.join('');
+  }
+
+  it.each([
+    [400, 'request_rejected', false, 'Check the requested parameters'],
+    [401, 'access_denied', false, 'Check authentication'],
+    [403, 'access_denied', false, 'Check authentication'],
+    [404, 'not_found', false, 'Check the resource'],
+    [429, 'rate_limited', true, 'Retry later'],
+    [503, 'service_unavailable', true, 'Retry later'],
+  ] as const)('keeps HTTP %i actionable and safe', async (status, reason, retryable, guidance) => {
+    const output = await search(String(status));
+    expect(output).toContain(guidance);
+    expect(JSON.parse(output)).toMatchObject({
+      code: 'ODP_SERVICE_HTTP_ERROR',
+      details: { status, reason },
+      retryable,
+    });
+    expect(await search(String(status), true)).toContain(guidance);
+  });
+
+  it.each([
+    ['malformed', 'ODP_SERVICE_RESPONSE_INVALID', 'invalid_response', 'invalid ODP response'],
+    ['invalid', 'ODP_SERVICE_RESPONSE_INVALID', 'invalid_response', 'invalid ODP response'],
+    ['large', 'ODP_SERVICE_RESPONSE_TOO_LARGE', 'response_too_large', 'smaller response'],
+    ['declared', 'ODP_SERVICE_RESPONSE_TOO_LARGE', 'response_too_large', 'smaller response'],
+  ])('reports %s Service responses', async (host, code, reason, guidance) => {
+    expect(JSON.parse(await search(host))).toMatchObject({ code, details: { reason }, retryable: false });
+    expect(await search(host, true)).toContain(guidance);
+  });
+
+  it('retains the status of an oversized problem response', async () => {
+    expect(JSON.parse(await search('limited'))).toMatchObject({
+      code: 'ODP_SERVICE_HTTP_ERROR',
+      details: { reason: 'rate_limited', status: 429 },
+      retryable: true,
+    });
+  });
+
+  it('returns only safe rate-limit details through MCP', async () => {
+    const { resource, requests } = fixture([]);
+    const cli = Cli.create('inflow', { mcp: { tools: { discovery: 'direct' } } }).command(
+      Cli.create('odp').command(createOfferingsCli(resource)),
+    );
+    const response = await cli.fetch(
+      new Request('http://localhost/mcp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'tools/call',
+          params: { name: 'odp_offerings_search', arguments: { service: 'https://429.example', query: 'gpu' } },
+        }),
+      }),
+    );
+    const body: unknown = await response.json();
+    expect(body).toMatchObject({
+      result: { isError: true },
+    });
+    expect(JSON.stringify(body)).toContain('rate_limited');
+    expect(JSON.stringify(body)).not.toContain('private');
+    expect(requests).toHaveLength(1);
   });
 });

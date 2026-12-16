@@ -1,5 +1,6 @@
 import {
   DirectoryRequestError,
+  DirectoryResponseTooLargeError,
   type DirectorySearchPage,
   type DirectoryResult,
   type DirectorySearchRequest,
@@ -20,7 +21,7 @@ import {
   directorySuggestOptions,
   directorySuggestOutput,
 } from './schema.js';
-import { executeOdpCommand, odpCommandError } from '../odp/command.js';
+import { executeOdpCommand, httpReadFailure, oversizedReadFailure, odpCommandError } from '../odp/command.js';
 import { Continuation, summarize } from '../odp/presentation.js';
 import {
   enrollmentProtocolLabel,
@@ -119,13 +120,10 @@ async function runDirectorySearch(
         : resource.continueSearch(input.next, { maxPages: 1 });
     return await firstPage(sequence);
   } catch (error) {
-    if (error instanceof DirectoryRequestError) {
-      return odpCommandError({
-        code: 'DIRECTORY_HTTP_ERROR',
-        message: `The directory returned HTTP ${error.status}.`,
-        retryable: error.status === 429 || error.status >= 500,
-      });
-    }
+    if (error instanceof DirectoryRequestError)
+      return httpReadFailure('DIRECTORY_HTTP_ERROR', error.status, 'directory');
+    if (error instanceof DirectoryResponseTooLargeError)
+      return oversizedReadFailure('DIRECTORY_RESPONSE_TOO_LARGE', 'directory');
     if (error instanceof Error && error.name === 'OdpValidationError') {
       return odpCommandError({
         code: 'DIRECTORY_RESPONSE_INVALID',
@@ -155,13 +153,10 @@ async function runDirectorySuggest(
     });
     return { items };
   } catch (error) {
-    if (error instanceof DirectoryRequestError) {
-      return odpCommandError({
-        code: 'DIRECTORY_HTTP_ERROR',
-        message: 'Directory suggestion failed.',
-        retryable: error.status === 429 || error.status >= 500,
-      });
-    }
+    if (error instanceof DirectoryRequestError)
+      return httpReadFailure('DIRECTORY_HTTP_ERROR', error.status, 'directory');
+    if (error instanceof DirectoryResponseTooLargeError)
+      return oversizedReadFailure('DIRECTORY_RESPONSE_TOO_LARGE', 'directory');
     return odpCommandError({
       code: 'DIRECTORY_SUGGEST_FAILED',
       message: 'Directory suggestion failed.',
