@@ -213,7 +213,7 @@ describe('ODP Offering commands', () => {
       limit: 7,
       filters: [{ id: 'memory', operator: 'gte', value: 16 }],
     });
-    expect(service.getOfferingSearchCapabilities).toHaveBeenCalledWith(undefined);
+    expect(service.getOfferingSearchCapabilities).not.toHaveBeenCalled();
     expect(service.searchOfferings).toHaveBeenCalledWith({
       filters: [{ id: 'memory', operator: 'gte', value: 16 }],
       limit: 7,
@@ -491,7 +491,7 @@ describe('ODP Offering commands', () => {
       sort: 'price-lowest',
     });
 
-    expect(service.getOfferingSearchCapabilities).toHaveBeenCalledWith('compute');
+    expect(service.getOfferingSearchCapabilities).not.toHaveBeenCalled();
     expect(service.searchOfferings).toHaveBeenCalledWith({
       collection_id: 'compute',
       filters: [{ id: 'memory', operator: 'gte', value: 80 }],
@@ -605,6 +605,7 @@ describe('ODP Offering commands', () => {
       keywords: ['gpu'],
       maxOfferingsPerService: 5,
       maxServices: 10,
+      trust: 'tap',
       withAep: true,
       operations: ['search-offerings'],
       payments: ['mpp:inflow', 'mpp:tempo'],
@@ -633,6 +634,7 @@ describe('ODP Offering commands', () => {
       offerings: { query: 'a100' },
       services: {
         filters: {
+          trust: [{ name: 'tap' }],
           enrollment: [{ name: 'aep' }],
           keywords: ['gpu'],
           operations: [{ name: 'search-offerings' }],
@@ -895,7 +897,7 @@ function refinementFixture(
       collection === 'unavailable'
         ? operations.filter(({ name }) => name !== 'get-collection')
         : [...operations, { name: 'list-collections', authentication: 'not-required' }],
-    search_capabilities: capabilities,
+    ...(capabilities.filters.inline.length ? { search_capabilities: capabilities } : {}),
   };
   const transport = vi.fn<typeof fetch>(async (input, init) => {
     const request = new Request(input, init);
@@ -908,7 +910,7 @@ function refinementFixture(
       return Response.json({ odp_version: '1.0', id: 'compute', name: 'Compute', search_capabilities }, { headers });
     }
     if (collection === 'linked' || path === '/sorts')
-      return Response.json({ title: 'private provider failure' }, { status: 503 });
+      return Response.json({ title: 'private provider failure' }, { status: 503, headers: { 'retry-after': '60' } });
     const page = { odp_version: '1.0', items: [] };
     if (!(await request.text()).includes('refinements')) return Response.json(page, { headers });
     const refinements =
@@ -1009,10 +1011,11 @@ describe('direct Offering refinement counts', () => {
     expect(transport.mock.calls.map(([input, init]) => new Request(input, init).method)).toEqual(['GET', 'GET']);
   });
 
-  it('keeps scoped search available without get-collection', async () => {
+  it('forwards a scoped search without get-collection and omits unresolved counts', async () => {
     const { run, transport } = refinementFixture('unavailable');
     const { output } = await run('search', url, 'gpu', '--collection-id', 'compute', '--refinement', 'gpu');
-    expect(offeringPageOutput.parse(JSON.parse(output)).refinements).toMatchObject([{ filter_id: 'gpu' }]);
+    expect(offeringPageOutput.parse(JSON.parse(output)).refinements).toBeUndefined();
+    expect(output).not.toMatch(/unresolved_filter|refinementDetails/);
     expect(transport).toHaveBeenCalledTimes(1);
     const request = transport.mock.calls[0];
     if (!request) throw new Error('Missing search request');
@@ -1117,6 +1120,8 @@ describe('direct Offering search constraints', () => {
     ['number', 'gte', 1, 'ODP_FILTER_OPERATOR_UNSUPPORTED'],
     ['number', 'eq', '1', 'ODP_FILTER_VALUE_INVALID'],
     ['integer', 'eq', 1.5, 'ODP_FILTER_VALUE_INVALID'],
+    ['decimal', 'in', ['1.0', '1.00'], 'ODP_FILTER_VALUE_INVALID'],
+    ['date-time', 'in', ['2026-01-01T00:00:00Z', '2026-01-01T01:00:00+01:00'], 'ODP_FILTER_VALUE_INVALID'],
     ['decimal', 'eq', '1e3', 'ODP_FILTER_VALUE_INVALID'],
     ['boolean', 'eq', 'false', 'ODP_FILTER_VALUE_INVALID'],
     ['string', 'eq', false, 'ODP_FILTER_VALUE_INVALID'],
@@ -1239,14 +1244,16 @@ describe('direct Offering search constraints', () => {
     },
   );
 
-  it('defers unknown ids without metadata', async () => {
-    const { resource, service } = offeringResource();
-    service.getOfferingSearchCapabilities.mockResolvedValue({ filters: new Map(), sorts: new Map(), issues: [] });
-    await __testing.runOfferingSearch(resource, {
-      ...emptyPageInput,
-      filters: [{ id: 'gpu', operator: 'eq', value: true }],
-      sort: 'other',
-    });
-    expect(service.searchOfferings).toHaveBeenCalledTimes(1);
+  it('rejects an unknown filter when the Service advertises no definitions', async () => {
+    const { run, transport } = refinementFixture('inline', { filters: { inline: [] } });
+    const { exit, output } = await run(
+      'search',
+      url,
+      '--filter',
+      JSON.stringify({ id: 'missing', operator: 'eq', value: true }),
+    );
+    expect(JSON.parse(output)).toMatchObject({ code: 'ODP_FILTER_UNSUPPORTED' });
+    expect(exit).toHaveBeenCalledWith(2);
+    expect(transport).not.toHaveBeenCalled();
   });
 });

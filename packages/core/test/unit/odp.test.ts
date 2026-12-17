@@ -58,7 +58,7 @@ describe('Inflow.odp', () => {
         if (host === 'invalid.example') return Promise.reject(new TypeError('invalid request'));
         return Promise.resolve(
           host === 'offline.example'
-            ? Response.json({ title: 'Unavailable' }, { status: 503 })
+            ? Response.json({ title: 'Unavailable' }, { status: 503, headers: { 'retry-after': '60' } })
             : Response.json(
                 { odp_version: '1.0', items: [{ id: 'gpu', name: '\u001b[31mGPU\u001b[0m' }] },
                 { headers: { 'content-type': 'application/odp+json' } },
@@ -107,6 +107,120 @@ describe('Inflow.odp', () => {
       expect(JSON.stringify(results)).not.toContain('\\u001b');
     },
   );
+
+  it('retries the same Directory search without forwarding platform credentials', async () => {
+    const requests: Request[] = [];
+    const inflow = new Inflow({
+      apiKey: 'platform-only-key',
+      fetch: (input, init) => {
+        requests.push(new Request(input, init));
+        return Promise.resolve(
+          requests.length === 1
+            ? new Response('private failure', { status: 429, headers: { 'retry-after': '0' } })
+            : Response.json({ items: [] }),
+        );
+      },
+    });
+    const page = await inflow.odp.searchServices({ query: 'plants' }).pages[Symbol.asyncIterator]().next();
+    expect(page.value).toMatchObject({ items: [] });
+    expect(requests).toHaveLength(2);
+    for (const request of requests) {
+      expect(request.method).toBe('POST');
+      expect(new URL(request.url).pathname).toBe('/v1/services/search');
+      expect(await request.json()).toMatchObject({ query: 'plants' });
+      expect(request.headers.has('authorization')).toBe(false);
+      expect(request.headers.has('x-api-key')).toBe(false);
+    }
+  });
+
+  it('cancels discovery during a retry delay without replaying a Service request', async () => {
+    const headers = { 'content-type': 'application/odp+json' };
+    const controller = new AbortController();
+    const service = {
+      ...serviceDocument,
+      service_origin: 'https://catalog.example',
+      indexed_at: '2026-09-18T12:00:00Z',
+    };
+    const transport = vi.fn(() => {
+      setTimeout(() => controller.abort(), 0);
+      return Promise.resolve(new Response('private failure', { status: 429, headers: { 'retry-after': '10' } }));
+    });
+    const resource = new OdpResource('production', () =>
+      Promise.resolve(Response.json({ items: [service] })),
+    ).withServiceTransport({
+      inspectionTransport: () => Promise.resolve(Response.json(serviceDocument, { headers })),
+      transport,
+    });
+    const iterator = resource.searchOfferingsByService({ signal: controller.signal })[Symbol.asyncIterator]();
+    await expect(iterator.next()).rejects.toMatchObject({ name: 'AbortError' });
+    expect(transport).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([false, true])('separates refinement diagnostics from continuation failure (next=%s)', async (next) => {
+    const headers = { 'content-type': 'application/odp+json' };
+    const filters = ['ready', 'other'].map((id) => ({
+      id,
+      title: id,
+      description: id,
+      type: 'boolean',
+      operators: ['eq'],
+      refinable: true,
+    }));
+    const document = {
+      ...serviceDocument,
+      operations: [...serviceDocument.operations, { name: 'search-offerings', authentication: 'not-required' }],
+      search_capabilities: { filters: { inline: filters } },
+    };
+    const service = { ...document, service_origin: 'https://catalog.example', indexed_at: '2026-09-18T12:00:00Z' };
+    const good = { filter_id: 'ready', values: [{ value: false, count: 0 }] };
+    const transport = vi.fn<typeof fetch>((input, init) => {
+      const request = new Request(input, init);
+      if (new URL(request.url).pathname === '/next')
+        return Promise.resolve(new Response('private failure', { status: 503, headers: { 'retry-after': '60' } }));
+      return Promise.resolve(
+        Response.json(
+          {
+            odp_version: '1.0',
+            items: [{ id: 'one', name: 'One' }],
+            ...(next ? { next: '/next' } : {}),
+            refinements: [
+              good,
+              { filter_id: 'other', values: [{ value: 'false', count: 4 }] },
+              { filter_id: 'local', values: [{ value: true, count: 5 }] },
+            ],
+          },
+          { headers },
+        ),
+      );
+    });
+    const resource = new OdpResource('production', () =>
+      Promise.resolve(Response.json({ items: [service] })),
+    ).withServiceTransport({
+      inspectionTransport: () => Promise.resolve(Response.json(document, { headers })),
+      transport,
+    });
+    const events = [];
+    for await (const event of resource.searchOfferingsByService({
+      offerings: { query: 'gpu', collection_id: 'compute', refinements: ['ready', 'other', 'local'] },
+    }))
+      events.push(event);
+    expect(events).toMatchObject([
+      {
+        type: 'result',
+        items: [{ id: 'one' }],
+        refinements: [good],
+        refinementDetails: {
+          resolved: [{ definition: { id: 'ready', type: 'boolean' }, group: good }],
+          issues: [
+            { filterId: 'other', kind: 'invalid_value' },
+            { filterId: 'local', kind: 'unresolved_filter' },
+          ],
+        },
+      },
+      ...(next ? [{ type: 'issue', issue: { cause: { status: 503 } } }] : []),
+    ]);
+    expect(transport.mock.calls.map((call) => new Request(...call).method)).toEqual(next ? ['POST', 'GET'] : ['POST']);
+  });
 
   it('preserves first-page counts, empty Services and scoped errors through the bounded discovery adapter', async () => {
     const document = {

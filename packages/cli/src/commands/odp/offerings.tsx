@@ -11,7 +11,7 @@ import {
   type ServiceInspection,
   type TerseOffering,
 } from '@inflowpayai/inflow-core';
-import { Cli, z } from 'incur';
+import { Cli, type z } from 'incur';
 import { Box, Text } from 'ink';
 import React from 'react';
 import { odpServiceFailure, requireServiceOperation } from './service.js';
@@ -109,6 +109,7 @@ interface DiscoveryInput {
   keywords: string[];
   maxOfferingsPerService: number | undefined;
   maxServices: number | undefined;
+  trust?: 'tap' | undefined;
   withAep: boolean;
   operations: OfferingDiscoverOperation[];
   payments: PaymentFilter[];
@@ -197,79 +198,52 @@ export async function runOfferingList(
   }
 }
 
-const filterScalars = {
-  boolean: z.boolean(),
-  integer: z.number().refine(Number.isInteger),
-  number: z.number(),
-  decimal: z.string().regex(/^-?(?:0|[1-9]\d*)(?:\.\d+)?$/),
-  string: z.string(),
-  date: z.iso.date(),
-  'date-time': z.iso.datetime({ offset: true }).refine((value) => /T\d\d:\d\d:\d\d/.test(value)),
-} satisfies Record<FilterDefinition['type'], z.ZodType>;
-
-function validFilterValue(type: FilterDefinition['type'], operator: string, value: unknown): boolean {
-  if (operator === 'exists') return typeof value === 'boolean';
-  const scalar = filterScalars[type];
-  if (operator !== 'in') return scalar.safeParse(value).success;
-  return (
-    Array.isArray(value) &&
-    value.length >= 1 &&
-    value.length <= 100 &&
-    new Set(value).size === value.length &&
-    value.every((item) => scalar.safeParse(item).success)
-  );
-}
-
-function validateSearchConstraints(
-  input: OfferingPageInput,
-  catalog: SearchCapabilityCatalog,
-  canResolveScope: boolean,
-): void {
-  const { filters, sorts, issues } = catalog;
-  const rejectUnknownFilter = canResolveScope && filters.size > 0 && !issues.some((issue) => issue.kind === 'filters');
-  const unsupported = input.refinements.filter((id) => {
-    const filter = filters.get(id);
-    return filter === undefined ? rejectUnknownFilter : filter.refinable !== true;
-  });
-  if (unsupported.length > 0) {
-    return inputFailure(
-      'ODP_REFINEMENT_UNSUPPORTED',
-      `Unsupported refinement counts for ${unsupported.map((id) => JSON.stringify(id)).join(', ')}. Remove the corresponding --refinement options or use a supported --filter instead.`,
-    );
+function selectionFailure(cause: unknown): { code: string; message: string } | undefined {
+  const error = record(cause);
+  if (error?.['name'] !== 'OdpValidationError' || error['documentType'] !== 'Offering search request') return;
+  const issues = error['issues'];
+  const issue = Array.isArray(issues) ? record(issues[0]) : undefined;
+  const path = issue?.['path'];
+  if (typeof path !== 'string') return;
+  const params = record(issue?.['params']);
+  if (path === '/refinements' || path.startsWith('/refinements/')) {
+    const ids = params?.['ids'];
+    const suffix =
+      Array.isArray(ids) && ids.every((id: unknown) => typeof id === 'string' && /^[a-zA-Z0-9._~-]{1,64}$/.test(id))
+        ? ' for ' + ids.map((id: unknown) => JSON.stringify(id)).join(', ')
+        : '';
+    return {
+      code: 'ODP_REFINEMENT_UNSUPPORTED',
+      message: `Unsupported refinement counts${suffix}. Remove the corresponding --refinement options or use a supported --filter instead.`,
+    };
   }
-  for (const expression of input.filters) {
-    const filter = record(expression);
-    const id = filter?.['id'];
-    const operator = filter?.['operator'];
-    const definition = typeof id === 'string' ? filters.get(id) : undefined;
-    if (!definition) {
-      if (!rejectUnknownFilter) continue;
-      return inputFailure(
-        'ODP_FILTER_UNSUPPORTED',
-        'Unknown --filter id. Check the available filters with odp offerings capabilities.',
-      );
-    }
-    if (typeof operator !== 'string' || !definition.operators.some((candidate) => candidate === operator))
-      return inputFailure(
-        'ODP_FILTER_OPERATOR_UNSUPPORTED',
-        'Unsupported --filter operator. Use an operator advertised for this filter.',
-      );
-    if (!validFilterValue(definition.type, operator, filter?.['value'])) {
-      const expected =
-        operator === 'exists'
-          ? 'a boolean'
-          : operator === 'in'
-            ? `an array of 1 to 100 distinct ${definition.type} values`
-            : `a single ${definition.type} value`;
-      return inputFailure('ODP_FILTER_VALUE_INVALID', `Invalid --filter value. Supply ${expected}.`);
-    }
-  }
-  const rejectUnknownSort = canResolveScope && sorts.size > 0 && !issues.some((issue) => issue.kind === 'sorts');
-  if (input.sort !== undefined && rejectUnknownSort && !sorts.has(input.sort))
-    return inputFailure(
-      'ODP_SORT_UNSUPPORTED',
-      'Unknown --sort id. Check the available sorts with odp offerings capabilities.',
-    );
+  if (path === '/sort')
+    return {
+      code: 'ODP_SORT_UNSUPPORTED',
+      message: 'Unknown --sort id. Check the available sorts with odp offerings capabilities.',
+    };
+  if (!path.startsWith('/filters/')) return;
+  if (path.endsWith('/id') || params?.['missingProperty'] === 'id')
+    return {
+      code: 'ODP_FILTER_UNSUPPORTED',
+      message: 'Unknown --filter id. Check the available filters with odp offerings capabilities.',
+    };
+  if (path.endsWith('/operator') || params?.['missingProperty'] === 'operator')
+    return {
+      code: 'ODP_FILTER_OPERATOR_UNSUPPORTED',
+      message: 'Unsupported --filter operator. Use an operator advertised for this filter.',
+    };
+  const type = params?.['expected'];
+  const operator = params?.['operator'];
+  const expected =
+    typeof type === 'string' && /^(boolean|integer|number|decimal|string|date|date-time|scalar)$/.test(type)
+      ? operator === 'exists'
+        ? 'a boolean'
+        : operator === 'in'
+          ? `an array of 1 to 100 distinct ${type} values`
+          : `a single ${type} value`
+      : 'a typed scalar or, for in, an array of 1 to 100 distinct typed values';
+  return { code: 'ODP_FILTER_VALUE_INVALID', message: `Invalid --filter value. Supply ${expected}.` };
 }
 
 export async function runOfferingSearch(
@@ -302,18 +276,13 @@ export async function runOfferingSearch(
       );
       return { ...page, service_origin: serviceOrigin(input.service) };
     }
-    const operations = await requireServiceOperation(service, 'search-offerings', {
+    await requireServiceOperation(service, 'search-offerings', {
       command:
         input.collectionId === undefined
           ? 'inflow odp offerings list <service>'
           : 'inflow odp offerings list <service> --collection-id <collection-id>',
       operation: input.collectionId === undefined ? 'list-offerings' : 'list-collection-offerings',
     });
-    const canResolveScope = input.collectionId === undefined || operations.includes('get-collection');
-    if (input.refinements.length > 0 || input.filters.length > 0 || input.sort !== undefined) {
-      const catalog = await service.getOfferingSearchCapabilities(canResolveScope ? input.collectionId : undefined);
-      validateSearchConstraints(input, catalog, canResolveScope);
-    }
     const page = await firstPage(
       service.searchOfferings({
         ...(input.collectionId === undefined ? {} : { collection_id: input.collectionId }),
@@ -329,6 +298,8 @@ export async function runOfferingSearch(
     );
     return { ...page, service_origin: serviceOrigin(input.service) };
   } catch (error) {
+    const failure = selectionFailure(error);
+    if (failure) return inputFailure(failure.code, failure.message);
     return odpServiceFailure(error, 'ODP_OFFERING_SEARCH_FAILED', 'ODP Offering search failed.', 'ODP_INSPECT_FAILED');
   }
 }
@@ -413,6 +384,8 @@ export async function runOfferingGet(
 type DiscoveryIssue = z.infer<typeof discoveryOutput>['issues'][number];
 
 function discoveryFailure(cause: unknown): Pick<DiscoveryIssue, 'code' | 'message' | 'retryable'> {
+  const failure = selectionFailure(cause);
+  if (failure) return { code: 'ODP_DISCOVERY_REQUEST_REJECTED', message: failure.message, retryable: false };
   const error = record(cause);
   const name = error?.['name'];
   const status = error?.['status'];
@@ -502,6 +475,7 @@ export async function runOfferingDiscovery(
     const operations = input.operations.length === 0 ? [requiredDiscoveryOperation(input)] : input.operations;
     const serviceFilters = {
       ...(input.keywords.length === 0 ? {} : { keywords: input.keywords }),
+      ...(input.trust === undefined ? {} : { trust: [{ name: input.trust }] }),
       ...(input.withAep ? { enrollment: [{ name: 'aep' as const }] } : {}),
       operations: operations.map((name) => ({ name })),
       ...(input.payments.length === 0 ? {} : { payments: normalizePaymentFilters(input.payments) }),
@@ -952,6 +926,7 @@ export function createOfferingsCli(resource: OfferingResource) {
             keywords: c.options.keyword,
             maxOfferingsPerService: c.options.maxOfferingsPerService,
             maxServices: c.options.maxServices,
+            trust: c.options.trust,
             withAep: c.options.withAep,
             operations: c.options.operation,
             payments: c.options.payment,

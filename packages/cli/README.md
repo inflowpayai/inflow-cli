@@ -301,7 +301,10 @@ inflow openapi operations call https://example.com/openapi.json \
 `call` accepts the preparation inputs below, plus `--timeout` (seconds, default 30, maximum 900), `--max-response-bytes`
 (default and maximum 16777216), `--no-show-body`, and `--output-file`. It requires no InFlow login or vault access.
 Explicit headers and declared API keys are sent to the selected server; no credentials are obtained automatically.
-Requests and responses are not cached. An explicit output file saves response bytes and overwrites an existing file.
+Requests and responses are not cached. An explicit output path receives the complete response, including HTTP error
+bodies. The command creates a staging file beside the destination before sending the operation. After the response
+arrives, it atomically replaces an existing regular file. A failed write leaves the destination unchanged. The command
+rejects symbolic links and directories.
 
 Payment information appears as `payment` on each `list` item and `get` operation, and in `prepare` output. It contains
 `advertised`, recognized `protocols` (`mpp`, `x402`), MPP `offers`, `response402`, and explanatory `notes`. MPP
@@ -337,9 +340,10 @@ Preparation includes the same payment handoffs in `next`.
 
 `OPENAPI_CALL_OUTCOME_UNKNOWN` means the request or response transfer failed: the operation may have completed. Do not
 automatically repeat it. `OPENAPI_RESPONSE_TOO_LARGE` likewise does not imply failure at the server.
-`OPENAPI_OUTPUT_WRITE_FAILED` means the response was received but could not be saved; repeating the operation is not a
-safe way to retry a local file write. `OPENAPI_CALL_CANCELLED` means cancellation occurred before sending. Invalid core
-call limits produce `OPENAPI_CALL_INPUT_INVALID`; command options also validate these limits before execution.
+`OPENAPI_OUTPUT_WRITE_FAILED` reports whether staging failed before sending or saving failed after receiving a response.
+Do not repeat an operation to retry a local file write. `OPENAPI_CALL_CANCELLED` means cancellation occurred before
+sending. Invalid core call limits produce `OPENAPI_CALL_INPUT_INVALID`; command options also validate these limits
+before execution.
 
 ### Prepare a request without sending it
 
@@ -464,7 +468,9 @@ Collections whose indexed metadata matches the input, not necessarily names that
 accept `--source`, `--keyword`, `--operation`, `--payment`, and `--with-aep`. Repeat `--source odp` or
 `--source openapi` to select formats; omit it to include all formats. Unknown source formats remain displayable but are
 not ODP targets. `--with-aep` requires advertised AEP support; it does not check your enrollment or authenticate you.
-For Collection results, these filters apply to the owning Service.
+For Collection results, these filters apply to the owning Service. Use `--trust tap` on either command or
+`odp offerings discover` to require advertised TAP support. Directory search accepts repeatable `--type service` and
+`--type collection` flags to restrict the result types.
 
 The text table's Target URL is the Service origin for ODP and the exact document URL for OpenAPI. Copy it into the
 corresponding ODP or OpenAPI commands. Collections use their parent Service's target alongside their Collection ID. JSON
@@ -490,9 +496,9 @@ fi
 
 ### Access, caching, and privacy
 
-- A directory query is sent only to `https://api.inflowpay.ai`, or to `https://sandbox.inflowpay.ai` in the sandbox
-  environment. The directory sees the query and Service-level filters, which also apply to a Collection's owning
-  Service.
+- A directory query is sent only to `https://directory.offeringprotocol.org`, or to `https://sandbox.inflowpay.ai` in
+  the sandbox environment. The directory sees the query, requested resource types and Service-level filters, which also
+  apply to a Collection's owning Service.
 - Per-Service Collection, Offering, and Action requests are sent directly to that Service. `offerings discover` sends
   the Offering query and catalog filters to every selected Service within the configured bounds.
 - The CLI does not send ODP analytics or command telemetry. Shell history, redirected output, and the selected remote
@@ -558,7 +564,8 @@ inflow odp collections get https://compute.example hardware --format json
 
 Collection list and search return one terse page as `{ service_origin, odp_version, items, next? }`; Collection get
 returns `{ service_origin, collection }` containing the full representation. Use `--language` to send `Accept-Language`.
-List and search continuations are opaque and can be resumed with `--next`.
+Use `--root` on search for top-level Collections or `--parent-id` for direct children. The options are mutually
+exclusive. List and search continuations are opaque and can be resumed with `--next`.
 
 ### `odp offerings`
 
@@ -588,16 +595,18 @@ and normalized Actions when available. Each repeatable `--filter` contains one J
 resolved filter includes a boolean `refinable`. Only `true` advertises counts for `--refinement`. A filter can support
 equality without counts. Direct search rejects counts for resolved filters without refinement support with
 `ODP_REFINEMENT_UNSUPPORTED` (exit 2), even if another filter source fails. It rejects unknown identifiers only when the
-filter catalog is complete and nonempty. If the Service omits `get-collection`, scoped searches check Service-wide
-filters and leave unknown identifiers to the Service. In human output, “at least” marks a lower bound on a count.
+filter catalog is complete, including when it is empty. If the Service omits `get-collection`, scoped searches check
+Service-wide filters and leave unknown identifiers to the Service. In human output, “at least” marks a lower bound on a
+count.
 
-Direct search checks each resolved filter's operator and value even if another definition source fails. It rejects
-unknown filter or sort identifiers only when the corresponding catalog is complete and nonempty for the requested scope.
-A failed filter source leaves unrelated sorts usable. An unknown filter, unsupported operator, invalid value or unknown
-sort returns `ODP_FILTER_UNSUPPORTED`, `ODP_FILTER_OPERATOR_UNSUPPORTED`, `ODP_FILTER_VALUE_INVALID` or
-`ODP_SORT_UNSUPPORTED` with exit status 2 before the search is submitted. Use a boolean for `exists`, 1 to 100 unique
-typed values for `in`, and one typed value for other operators. Decimal values are strings. The Service evaluates
-unresolved constraints when definitions are incomplete.
+The ODP SDK checks each resolved filter's operator and value even if another definition source fails. It checks filters
+and sorts independently for the requested scope. Direct search maps these failures to input errors. A failed filter
+source leaves unrelated sorts usable. An unknown filter, unsupported operator, invalid value or unknown sort returns
+`ODP_FILTER_UNSUPPORTED`, `ODP_FILTER_OPERATOR_UNSUPPORTED`, `ODP_FILTER_VALUE_INVALID` or `ODP_SORT_UNSUPPORTED` with
+exit status 2 before the search is submitted. Use a boolean for `exists`, 1 to 100 unique typed values for `in`, and one
+typed value for other operators. Decimal strings with equal numeric values and date-times representing the same instant
+are duplicates within their respective filters. The Service evaluates unresolved constraints when definitions are
+incomplete.
 
 Continuations are passed back to the Service SDK unchanged through `--next` and cannot be combined with a new search.
 
@@ -608,9 +617,15 @@ result is `{ items, issues, refinements }`. Each item contains the matched `serv
 `service_origin`, `service_id` when available, `code`, `message`, and `retryable`.
 
 Each `refinements` entry contains `{ service, filter_id, values }`. Each value has a string, boolean, or numeric
-`value`, a `count`, and an optional `count_relation` of `lower_bound`. Discovery reports each successful Service's
-first-page counts once, even across multiple pages. Counts can exceed `--max-offerings-per-service`. A supplied zero is
-preserved. Services that supply no counts have no entries in `refinements`.
+`value`, a `count`, and an optional `count_relation` of `lower_bound`. Discovery reports each Service's first-page
+counts once, even across multiple pages. Counts can exceed `--max-offerings-per-service`. A supplied zero is preserved.
+Services that supply no counts have no entries in `refinements`. If a later page fails, the same Service can appear in
+`items`, `refinements` and `issues`. Its earlier matches and counts remain available.
+
+Discovery checks each Service independently. A known invalid constraint produces `ODP_DISCOVERY_REQUEST_REJECTED` for
+that Service before search dispatch. The CLI retains flag guidance and never retries with fewer constraints. The SDK
+retries only the affected read on HTTP 429 or 503, with up to three retries and 30 seconds of waiting per SDK operation.
+A delay beyond the budget returns the error immediately.
 
 Completed discovery exits with status 0. Check `issues` before treating an empty `items` array as no matches. A nonempty
 `issues` array means discovery was incomplete, even when other Services returned matches. The terminal lists affected

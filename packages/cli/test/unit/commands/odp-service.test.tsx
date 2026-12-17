@@ -451,6 +451,23 @@ describe('ODP Service and Collection commands', () => {
     expect(service.inspect).toHaveBeenCalledOnce();
   });
 
+  it('sends an explicit null parent for roots and rejects conflicting constraints before discovery', async () => {
+    const { resource, service } = collectionResource();
+    for (const extra of [['--parent-id', 'plants'], ['--next', '/next'], []]) {
+      const exit = vi.fn();
+      await createCollectionsCli(resource).serve(
+        ['search', 'https://compute.example', '--root', ...extra, '--format', 'json'],
+        { exit, stdout: vi.fn() },
+      );
+      if (extra.length) {
+        expect(exit).toHaveBeenCalledWith(2);
+        expect(resource.service).not.toHaveBeenCalled();
+      }
+    }
+    expect(service.searchCollections).toHaveBeenCalledOnce();
+    expect(service.searchCollections).toHaveBeenCalledWith({ parent_id: null, representation: 'terse', maxPages: 1 });
+  });
+
   it('delegates Collection search continuation without rebuilding it', async () => {
     const { resource, service } = collectionResource();
     await __testing.runCollectionSearch(resource, {
@@ -484,7 +501,7 @@ describe('ODP Service and Collection commands', () => {
     ).rejects.toMatchObject({
       detail: {
         code: 'ODP_COLLECTION_SEARCH_INPUT_REQUIRED',
-        message: 'A query or --parent-id is required. Use `collections list` for an unconstrained request.',
+        message: 'A query, --root or --parent-id is required. Use `collections list` for an unconstrained request.',
       },
     });
     expect(resource.service).not.toHaveBeenCalled();

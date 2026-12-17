@@ -13,6 +13,25 @@ const document = {
   language: 'en',
   localizations: ['en'],
   http: { endpoint_base: '/odp' },
+  search_capabilities: {
+    filters: {
+      inline: [
+        ['memory', 'integer'],
+        ['readonly', 'boolean'],
+        ['region', 'string'],
+      ].map(([id, type]) => ({ id, type, title: id, description: id, operators: ['eq'], refinable: true })),
+    },
+    sorts: {
+      inline: [
+        {
+          id: 'price',
+          title: 'Price',
+          description: 'Price',
+          keys: [{ filter_id: 'memory', direction: 'ascending', missing: 'last' }],
+        },
+      ],
+    },
+  },
   operations: ['list-offerings', 'get-offering', 'search-offerings'].map((name) => ({
     name,
     authentication: 'not-required',
@@ -41,7 +60,12 @@ function fixture(hosts: string[], last?: string) {
       inspections.push(service.hostname);
       return service.hostname === 'unreachable.example'
         ? Promise.reject(new TypeError('private inspection failure'))
-        : Promise.resolve(Response.json(document, { headers }));
+        : Promise.resolve(
+            Response.json(
+              service.hostname === 'unsupported.example' ? { ...document, search_capabilities: undefined } : document,
+              { headers },
+            ),
+          );
     },
     transport: async (input, init) => {
       const request = new Request(input, init);
@@ -64,7 +88,9 @@ function fixture(hosts: string[], last?: string) {
           cause: Object.assign(new Error('private address'), { code: 'ECONNRESET' }),
         });
       if (host === 'unknown') throw new TypeError('private network failure');
-      if (host === 'paged') {
+      if (host === 'partial' && new URL(request.url).pathname === '/next')
+        return new Response('private continuation error', { status: 503, headers: { 'retry-after': '0' } });
+      if (host === 'paged' || host === 'partial') {
         if (new URL(request.url).pathname === '/next')
           return Response.json(
             {
@@ -109,7 +135,14 @@ function fixture(hosts: string[], last?: string) {
             code: 'REQUEST_FAILED',
             status,
           },
-          { status, headers: { 'content-type': 'application/problem+json', 'x-diagnostic': 'private header' } },
+          {
+            status,
+            headers: {
+              'content-type': 'application/problem+json',
+              'x-diagnostic': 'private header',
+              'retry-after': '60',
+            },
+          },
         );
       return Response.json(
         { odp_version: '1.0', items: host === 'empty' ? [] : [{ id: 'a100', name: 'A100 GPU' }] },
@@ -156,6 +189,47 @@ function fixture(hosts: string[], last?: string) {
 
 describe('federated Offering discovery', () => {
   const flags = ['--refinement', 'memory', '--refinement', 'readonly', '--refinement', 'region'];
+  it('retains one initial page and issue in Service order after exhausting only the failed continuation', async () => {
+    const { json, requests, directory } = fixture(['partial', 'unsupported', 'catalog'], 'partial');
+    const result = await json('--refinement', 'memory');
+    expect(result.items.map(({ offering }) => offering.id)).toEqual(['one', 'a100']);
+    expect(result.refinements).toMatchObject([
+      {
+        service: { service_origin: 'https://partial.example' },
+        filter_id: 'memory',
+        values: [{ value: 80, count: 12, count_relation: 'lower_bound' }],
+      },
+    ]);
+    expect(result.issues).toMatchObject([
+      { service_id: 'partial', code: 'ODP_DISCOVERY_SERVICE_UNAVAILABLE', retryable: true },
+      {
+        service_id: 'unsupported',
+        code: 'ODP_DISCOVERY_REQUEST_REJECTED',
+        retryable: false,
+      },
+    ]);
+    expect(result.issues[1]?.message).toContain('--refinement');
+    expect(directory).toHaveBeenCalledTimes(1);
+    expect(
+      requests
+        .filter((r) => r.method === 'POST')
+        .map((r) => new URL(r.url).hostname)
+        .sort(),
+    ).toEqual(['catalog.example', 'partial.example']);
+    expect(requests.filter((r) => r.method === 'GET').map((r) => r.url)).toEqual(
+      Array(4).fill('https://partial.example/next'),
+    );
+  });
+
+  it('shows selector guidance alongside other Services in human output', async () => {
+    const { terminal, requests } = fixture(['unsupported', 'catalog']);
+    const output = await terminal('--filter', JSON.stringify({ id: 'memory', operator: 'eq', value: 80 }));
+    expect(output).toContain('A100 GPU');
+    expect(output).toContain('https://unsupported.example');
+    expect(output).toContain('--filter');
+    expect(requests).toHaveLength(1);
+  });
+
   it('keeps first-page refinement counts separate from limited items and absent counts', async () => {
     const { json, requests } = fixture(['paged', 'counts', 'catalog', '403']);
     const result = await json(...flags, '--max-offerings-per-service', '2');
@@ -227,8 +301,17 @@ describe('federated Offering discovery', () => {
     ]);
   });
 
-  it('keeps safe issue categories and directory order in MCP output', async () => {
-    const { resource } = fixture(['paged', '401', 'offline', 'unknown', 'unreachable', '429', '503']);
+  it.each(['paged', 'partial'] as const)('preserves ordered MCP results and issues for %s', async (host) => {
+    const { resource, requests } = fixture([
+      host,
+      'unsupported',
+      '401',
+      'offline',
+      'unknown',
+      'unreachable',
+      '429',
+      '503',
+    ]);
     const cli = Cli.create('inflow', { mcp: { tools: { discovery: 'direct' } } }).command(
       Cli.create('odp').command(createOfferingsCli(resource)),
     );
@@ -242,25 +325,31 @@ describe('federated Offering discovery', () => {
           method: 'tools/call',
           params: {
             name: 'odp_offerings_discover',
-            arguments: { query: 'gpu', refinement: ['memory'], maxOfferingsPerService: 1 },
+            arguments: { query: 'gpu', refinement: ['memory'], maxOfferingsPerService: host === 'paged' ? 1 : 2 },
           },
         }),
       }),
     );
     const body: unknown = await response.json();
     expect(JSON.stringify(body)).not.toContain('private');
+    expect(requests.filter((r) => new URL(r.url).pathname === '/next')).toHaveLength(host === 'paged' ? 0 : 4);
+    expect(requests.some((r) => new URL(r.url).hostname === 'unsupported.example')).toBe(false);
     expect(body).toMatchObject({
       result: {
         structuredContent: {
           items: [{ offering: { id: 'one' } }],
           refinements: [
             {
-              service: { service_origin: 'https://paged.example', service_id: 'paged' },
+              service: { service_origin: 'https://' + host + '.example', service_id: host },
               filter_id: 'memory',
               values: [{ value: 80, count: 12, count_relation: 'lower_bound' }],
             },
           ],
           issues: [
+            ...(host === 'paged'
+              ? []
+              : [{ service_id: 'partial', code: 'ODP_DISCOVERY_SERVICE_UNAVAILABLE', retryable: true }]),
+            { service_id: 'unsupported', code: 'ODP_DISCOVERY_REQUEST_REJECTED', retryable: false },
             { service_id: '401', code: 'ODP_DISCOVERY_ACCESS_DENIED', retryable: false },
             { service_id: 'offline', code: 'ODP_DISCOVERY_TRANSPORT_FAILED', retryable: true },
             { service_id: 'unknown', code: 'ODP_DISCOVERY_FAILED', retryable: false },

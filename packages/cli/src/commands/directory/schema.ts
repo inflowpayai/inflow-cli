@@ -99,6 +99,11 @@ export const directorySearchArgs = z.object({
 });
 
 export const directorySearchOptions = z.object({
+  type: z
+    .array(z.enum(['service', 'collection']))
+    .default([])
+    .describe('Resource type to include. Repeat to include both.'),
+  trust: z.enum(['tap']).optional().describe('Only include Services that advertise TAP trust.'),
   keyword: z.array(z.string()).default([]).describe('Repeatable Service keyword filter.'),
   limit: z.number().int().min(1).max(100).optional().describe('Maximum directory results requested.'),
   next: z.string().optional().describe('Resume directory search without a query, filters or --limit.'),
@@ -122,6 +127,6 @@ export const directorySuggestArgs = z.object({
     .describe('Text to match against Service and Collection metadata; returns matching names.'),
 });
 
-export const directorySuggestOptions = directorySearchOptions.omit({ next: true }).extend({
+export const directorySuggestOptions = directorySearchOptions.omit({ next: true, type: true }).extend({
   limit: z.number().int().min(1).max(25).optional().describe('Maximum suggestions to return.'),
 });
