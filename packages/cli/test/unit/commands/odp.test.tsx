@@ -19,6 +19,7 @@ const emptyInput: Parameters<typeof __testing.runDirectorySearch>[1] = {
   keyword: [],
   limit: undefined,
   next: undefined,
+  type: [],
   withAep: false,
   operation: [],
   payment: [],
@@ -319,6 +320,9 @@ describe('Directory commands', () => {
         command,
         'weather',
         '--with-aep',
+        '--trust',
+        'tap',
+        ...(command === 'search' ? ['--type', 'service', '--type', 'collection', '--type', 'service'] : []),
         '--source',
         'odp',
         '--source',
@@ -337,13 +341,15 @@ describe('Directory commands', () => {
       { exit, stdout: vi.fn() },
     );
     const filters = {
+      trust: [{ name: 'tap' }],
       sources: ['odp', 'openapi'],
       enrollment: [{ name: 'aep' }],
       keywords: ['weather'],
       operations: [{ name: 'get-offering' }],
       payments: [{ name: 'mpp', options: ['inflow'] }],
     };
-    if (command === 'search') expect(search).toHaveBeenCalledWith({ query: 'weather', limit: 5, filters });
+    if (command === 'search')
+      expect(search).toHaveBeenCalledWith({ types: ['service', 'collection'], query: 'weather', limit: 5, filters });
     else expect(suggest).toHaveBeenCalledWith({ prefix: 'weather', limit: 5, filters });
   });
 
@@ -355,6 +361,24 @@ describe('Directory commands', () => {
     await expect(
       __testing.runDirectorySearch(resource, { ...emptyInput, withAep: true, next: '/next' }),
     ).rejects.toBeInstanceOf(OdpCommandError);
+  });
+
+  it('accepts type and trust independently and rejects either on continuation', async () => {
+    const search = vi.fn(() => sequence({ items: [] }));
+    const resource = { search, continueSearch: vi.fn() };
+    const inputs: Array<typeof emptyInput> = [
+      { ...emptyInput, type: ['collection'] },
+      { ...emptyInput, trust: 'tap' },
+    ];
+    for (const input of inputs) {
+      await __testing.runDirectorySearch(resource, input);
+      await expect(__testing.runDirectorySearch(resource, { ...input, next: '/next' })).rejects.toMatchObject({
+        detail: { code: 'DIRECTORY_NEXT_CONFLICT' },
+      });
+    }
+    expect(search).toHaveBeenNthCalledWith(1, { types: ['collection'] });
+    expect(search).toHaveBeenNthCalledWith(2, { filters: { trust: [{ name: 'tap' }] } });
+    expect(resource.continueSearch).not.toHaveBeenCalled();
   });
 
   it('accepts source alone and rejects source with a continuation', async () => {

@@ -732,6 +732,7 @@ describe('cli smoke', () => {
           ['x402', 'pay', 'https://service.test', '--api-key', 'test-key'],
           ['x402', 'fetch', 'test-transaction', 'https://service.test', '--api-key', 'test-key'],
           ['odp', 'inspect', 'https://service.test'],
+          ['odp', 'offerings', 'search', 'https://service.test', 'plants'],
           ['inspect', 'https://service.test/resource'],
         ].map((command) => ({ command, label: command.join(' ') })),
       )('$label restarts a stopped vault and reports locked credentials without prompting', async ({ command }) => {
@@ -746,6 +747,7 @@ describe('cli smoke', () => {
       it.each([
         ['aep_inspect', { serviceReference: 'https://service.test' }],
         ['odp_inspect', { service: 'https://service.test' }],
+        ['odp_offerings_search', { service: 'https://service.test', query: 'plants' }],
         ['mpp_cancel', { approvalId: 'test-approval' }],
         ['x402_cancel', { approvalId: 'test-approval' }],
         ['inspect', { url: 'https://service.test/resource' }],

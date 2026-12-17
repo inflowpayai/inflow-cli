@@ -183,5 +183,11 @@ export const callOptions = prepareOptions.extend({
     .default(16777216)
     .describe('Maximum response size in bytes, up to 16 MiB.'),
   showBody: z.boolean().default(true).describe('Include the response body in output.'),
-  outputFile: z.string().min(1).optional().describe('Save response bytes to this path, overwriting an existing file.'),
+  outputFile: z
+    .string()
+    .min(1)
+    .optional()
+    .describe(
+      'Save the complete response, including HTTP error bodies, atomically replacing an existing regular file.',
+    ),
 });

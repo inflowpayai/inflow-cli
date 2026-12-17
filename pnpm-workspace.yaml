@@ -20,9 +20,9 @@ minimumReleaseAgeExclude:
   - '@aep-foundation/agent@0.7.1'
   - '@aep-foundation/core@0.8.1'
   - '@aep-foundation/platform@0.2.5'
-  - '@offering-protocol/agent@0.6.0'
+  - '@offering-protocol/agent@0.7.0'
   - '@offering-protocol/core@0.4.0'
-  - '@offering-protocol/directory@0.5.0'
+  - '@offering-protocol/directory@0.6.0'
 
 auto-install-peers: true
 

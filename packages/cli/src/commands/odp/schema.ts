@@ -351,13 +351,14 @@ export const collectionSearchArgs = z.object({
   query: z
     .string()
     .optional()
-    .describe('Supply a query or --parent-id for an initial search. Use collections list to browse.'),
+    .describe('Supply a query, --root or --parent-id for an initial search. Use collections list to browse.'),
 });
 
 export const collectionSearchOptions = z.object({
   ...languageOption,
   limit: z.number().int().min(1).max(100).optional().describe('Maximum Collections requested in this page.'),
-  next: z.string().optional().describe('Resume a Collection search without a query, --parent-id or --limit.'),
+  next: z.string().optional().describe('Resume a Collection search without a query, --root, --parent-id or --limit.'),
+  root: z.boolean().default(false).describe('Only return root Collections. Cannot be combined with --parent-id.'),
   parentId: z.string().optional().describe('Restrict results to direct children of this Collection identifier.'),
 });
 
@@ -456,6 +457,7 @@ export const offeringDiscoverOptions = z.object({
     .describe('Request Offering value counts for a refinable filter ID. Repeat for more filters.'),
   serviceQuery: z.string().optional().describe('Free-text query used only to select Services from the directory.'),
   sort: z.string().optional().describe('Advertised sort identifier sent to each selected Service.'),
+  trust: z.enum(['tap']).optional().describe('Only include Services that advertise TAP trust.'),
   withAep: z.boolean().default(false).describe('Only query Services that advertise AEP.'),
 });
 

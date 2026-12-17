@@ -53,9 +53,9 @@
     "@inflowpayai/mpp-buyer": "^0.9.1",
     "@inflowpayai/x402": "^0.13.0",
     "@inflowpayai/x402-buyer": "^0.13.0",
-    "@offering-protocol/agent": "^0.6.0",
+    "@offering-protocol/agent": "^0.7.0",
     "@offering-protocol/core": "^0.4.0",
-    "@offering-protocol/directory": "^0.5.0",
+    "@offering-protocol/directory": "^0.6.0",
     "@x402/extensions": "^2.31.0"
   },
   "devDependencies": {
@@ -64,9 +64,9 @@
     "@inflowpayai/mpp-buyer": "^0.9.1",
     "@inflowpayai/x402": "^0.13.0",
     "@inflowpayai/x402-buyer": "^0.13.0",
-    "@offering-protocol/agent": "^0.6.0",
+    "@offering-protocol/agent": "^0.7.0",
     "@offering-protocol/core": "^0.4.0",
-    "@offering-protocol/directory": "^0.5.0",
+    "@offering-protocol/directory": "^0.6.0",
     "@types/node": "^24.0.0",
     "@x402/extensions": "^2.31.0",
     "@vitest/coverage-v8": "^2.1.0"

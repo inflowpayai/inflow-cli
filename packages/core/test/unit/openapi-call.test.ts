@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm, link, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
@@ -244,11 +244,50 @@ describe('OpenAPI operation calls', () => {
         await callOpenApiOperation(doc, { ...input, outputFile }, () => Promise.resolve(new Response('answer'))),
       ).toMatchObject({ output_saved_to: outputFile });
       expect(await readFile(outputFile, 'utf8')).toBe('answer');
-      const fetch = vi.fn().mockResolvedValue(new Response('answer'));
-      await expect(callOpenApiOperation(doc, { ...input, outputFile: dir }, fetch)).rejects.toMatchObject({
-        code: 'OPENAPI_OUTPUT_WRITE_FAILED',
+      const original = join(dir, 'original');
+      await link(outputFile, original);
+      const fetch = vi.fn(async () => {
+        expect(await readFile(outputFile, 'utf8')).toBe('answer');
+        expect(await readdir(dir)).toHaveLength(3);
+        return new Response('busy', { status: 503, headers: { 'Retry-After': '0' } });
       });
-      expect(fetch).toHaveBeenCalledTimes(1);
+      expect(await callOpenApiOperation(doc, { ...input, outputFile }, fetch)).toMatchObject({
+        status: 503,
+        outcome: 'http-error',
+        output_saved_to: outputFile,
+      });
+      expect(fetch).toHaveBeenCalledOnce();
+      expect(await readFile(outputFile, 'utf8')).toBe('busy');
+      expect(await readFile(original, 'utf8')).toBe('answer');
+      const alias = join(dir, 'alias');
+      await symlink(outputFile, alias);
+      const blocked = vi.fn();
+      for (const path of [dir, alias, join(dir, 'missing', 'answer')]) {
+        await expect(callOpenApiOperation(doc, { ...input, outputFile: path }, blocked)).rejects.toMatchObject({
+          code: 'OPENAPI_OUTPUT_WRITE_FAILED',
+          message: 'The output file could not be staged. The operation was not sent.',
+        });
+      }
+      expect(blocked).not.toHaveBeenCalled();
+      const oversized = vi.fn(() => Promise.resolve(new Response('incomplete')));
+      await expect(
+        callOpenApiOperation(doc, { ...input, outputFile, maxResponseBytes: 2 }, oversized),
+      ).rejects.toMatchObject({ code: 'OPENAPI_RESPONSE_TOO_LARGE' });
+      expect(oversized).toHaveBeenCalledOnce();
+      const fail = vi.fn(async () => {
+        const staging = (await readdir(dir)).find((name) => name.startsWith('.inflow-'));
+        if (staging === undefined) throw new Error('Missing stage');
+        await rm(join(dir, staging));
+        return new Response('replacement');
+      });
+      await expect(callOpenApiOperation(doc, { ...input, outputFile }, fail)).rejects.toMatchObject({
+        code: 'OPENAPI_OUTPUT_WRITE_FAILED',
+        message:
+          'The response was received but could not be saved. Do not repeat the operation merely to retry writing the file.',
+      });
+      expect(fail).toHaveBeenCalledOnce();
+      expect(await readFile(outputFile, 'utf8')).toBe('busy');
+      expect((await readdir(dir)).sort()).toEqual(['alias', 'answer', 'original']);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

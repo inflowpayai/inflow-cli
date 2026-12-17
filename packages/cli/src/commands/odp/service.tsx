@@ -64,7 +64,7 @@ interface CollectionPageInput {
   language: string | undefined;
   limit: number | undefined;
   next: string | undefined;
-  parentId: string | undefined;
+  parentId: string | null | undefined;
   query: string | undefined;
   service: string;
 }
@@ -277,13 +277,13 @@ async function runCollectionSearch(
   ) {
     return inputFailure(
       'ODP_COLLECTION_NEXT_CONFLICT',
-      '--next cannot be combined with a query, --parent-id, or --limit.',
+      '--next cannot be combined with a query, --root, --parent-id, or --limit.',
     );
   }
   if (input.next === undefined && input.query === undefined && input.parentId === undefined) {
     return inputFailure(
       'ODP_COLLECTION_SEARCH_INPUT_REQUIRED',
-      'A query or --parent-id is required. Use `collections list` for an unconstrained request.',
+      'A query, --root or --parent-id is required. Use `collections list` for an unconstrained request.',
     );
   }
   try {
@@ -529,15 +529,18 @@ export function createCollectionsCli(resource: CollectionResource) {
     async run(c) {
       return executeOdpCommand(
         c,
-        () =>
-          runCollectionSearch(resource, {
+        () => {
+          if (c.options.root && c.options.parentId !== undefined)
+            return inputFailure('ODP_COLLECTION_PARENT_CONFLICT', '--root cannot be combined with --parent-id.');
+          return runCollectionSearch(resource, {
             language: c.options.language,
             limit: c.options.limit,
             next: c.options.next,
-            parentId: c.options.parentId,
+            parentId: c.options.root ? null : c.options.parentId,
             query: c.args.query,
             service: c.args.service,
-          }),
+          });
+        },
         (result) => present(c, <CollectionsView command="search" page={result} service={c.args.service} />),
         { code: 'ODP_COLLECTION_SEARCH_FAILED', message: 'ODP Collection search failed.', retryable: false },
       );

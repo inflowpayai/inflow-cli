@@ -3,7 +3,7 @@ import {
   DirectoryResponseTooLargeError,
   type DirectorySearchPage,
   type DirectoryResult,
-  type DirectorySearchRequest,
+  type DirectoryResourceSearchRequest,
   type DirectoryServiceFilters,
   type IOdpResource,
 } from '@inflowpayai/inflow-core';
@@ -42,6 +42,8 @@ interface SearchInput {
   keyword: string[];
   limit: number | undefined;
   next: string | undefined;
+  type: Array<'service' | 'collection'>;
+  trust?: 'tap' | undefined;
   withAep: boolean;
   operation: Array<
     | 'get-collection'
@@ -57,20 +59,22 @@ interface SearchInput {
 }
 
 function directoryFilters(
-  input: Pick<SearchInput, 'keyword' | 'withAep' | 'operation' | 'payment' | 'source'>,
+  input: Pick<SearchInput, 'keyword' | 'trust' | 'withAep' | 'operation' | 'payment' | 'source'>,
 ): DirectoryServiceFilters {
   return {
     ...(input.source.length === 0 ? {} : { sources: [...new Set(input.source)] }),
     ...(input.keyword.length === 0 ? {} : { keywords: input.keyword }),
+    ...(input.trust === undefined ? {} : { trust: [{ name: input.trust }] }),
     ...(input.withAep ? { enrollment: [{ name: 'aep' }] } : {}),
     ...(input.operation.length === 0 ? {} : { operations: input.operation.map((name) => ({ name })) }),
     ...(input.payment.length === 0 ? {} : { payments: normalizePaymentFilters(input.payment) }),
   };
 }
 
-function searchRequest(input: SearchInput): DirectorySearchRequest {
+function searchRequest(input: SearchInput): DirectoryResourceSearchRequest {
   const filters = directoryFilters(input);
   return {
+    ...(input.type.length === 0 ? {} : { types: [...new Set(input.type)] }),
     ...(input.query === undefined ? {} : { query: input.query }),
     ...(Object.keys(filters).length === 0 ? {} : { filters }),
     ...(input.limit === undefined ? {} : { limit: input.limit }),
@@ -82,6 +86,8 @@ function hasInitialSearchInput(input: SearchInput): boolean {
     input.query !== undefined ||
     input.keyword.length > 0 ||
     input.limit !== undefined ||
+    input.type.length > 0 ||
+    input.trust !== undefined ||
     input.withAep ||
     input.operation.length > 0 ||
     input.payment.length > 0 ||
@@ -142,7 +148,9 @@ async function runDirectorySearch(
 async function runDirectorySuggest(
   resource: Pick<IOdpResource, 'suggest'>,
   prefix: string,
-  input: Pick<SearchInput, 'keyword' | 'withAep' | 'operation' | 'payment' | 'source'> & { limit?: number | undefined },
+  input: Pick<SearchInput, 'keyword' | 'trust' | 'withAep' | 'operation' | 'payment' | 'source'> & {
+    limit?: number | undefined;
+  },
 ): Promise<{ items: string[] }> {
   try {
     const filters = directoryFilters(input);
@@ -277,6 +285,8 @@ export function createDirectoryCli(resource: Pick<IOdpResource, 'continueSearch'
             keyword: c.options.keyword,
             limit: c.options.limit,
             next: c.options.next,
+            type: c.options.type,
+            trust: c.options.trust,
             withAep: c.options.withAep,
             operation: c.options.operation,
             payment: c.options.payment,

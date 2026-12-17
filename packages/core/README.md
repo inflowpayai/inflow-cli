@@ -159,6 +159,10 @@ The application owns authentication and the partition value; the partition must 
 must not contain credential material. A custom Service transport without a partition disables catalog caching. Public
 directory and inspection traffic remains on the base transport in either case.
 
+Consume every event from `inflow.odp.searchOfferingsByService`. A Service can yield a result containing earlier pages
+and first-page refinement counts followed by an issue if a continuation fails. The ODP SDK handles selector validation
+and bounded read retries. Pass `signal` in the discovery request to cancel traversal or a retry wait.
+
 For a deeper walk-through see `examples/` (programmatic login + balances; programmatic x402 pay).
 
 ## Credential resolution
