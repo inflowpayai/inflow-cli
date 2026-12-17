@@ -1,5 +1,35 @@
 # @inflowpayai/inflow-core
 
+## 0.10.0
+
+### Minor Changes
+
+- [#214](https://github.com/inflowpayai/inflow-cli/pull/214)
+  [`09623b7`](https://github.com/inflowpayai/inflow-cli/commit/09623b7592f43246d36f58084cf2b96de364f318) Thanks
+  [@nkavian](https://github.com/nkavian)! - Use ODP Agent 0.6.0 and Directory 0.5.0 for catalog and directory reads.
+  Expose per-Service discovery results and typed response size errors through InFlow core.
+
+### Patch Changes
+
+- [#218](https://github.com/inflowpayai/inflow-cli/pull/218)
+  [`3a51bee`](https://github.com/inflowpayai/inflow-cli/commit/3a51bee33f2f78090683103a96cf3ff95eebc134) Thanks
+  [@nkavian](https://github.com/nkavian)! - Use SDK validation for Offering searches and preserve actionable selector
+  guidance in direct and federated results. Retain earlier matches and counts alongside a failed continuation and bound
+  retries for transient discovery reads. Filter Directory results by resource type and advertised trust, select root
+  Collections and filter discovery by trust. Save complete OpenAPI responses atomically, including HTTP error bodies,
+  preserving existing files on write failure.
+
+- [#212](https://github.com/inflowpayai/inflow-cli/pull/212)
+  [`fc81267`](https://github.com/inflowpayai/inflow-cli/commit/fc81267008efdd1c2fdb7a513d740f612864d759) Thanks
+  [@nkavian](https://github.com/nkavian)! - Report per-Service discovery issues alongside matching Offerings and
+  distinguish incomplete discovery from an empty result. Preserve identifiable network failures during discovery
+  sanitization.
+
+- [#216](https://github.com/inflowpayai/inflow-cli/pull/216)
+  [`ff6cff7`](https://github.com/inflowpayai/inflow-cli/commit/ff6cff7bacc7b20860c99cc8f28ef33beca02ad2) Thanks
+  [@nkavian](https://github.com/nkavian)! - Preserve actionable ODP read failure reasons and per-Service discovery
+  issues. Check direct search filters and sorts against complete capability metadata before submitting a search.
+
 ## 0.9.0
 
 ### Minor Changes
