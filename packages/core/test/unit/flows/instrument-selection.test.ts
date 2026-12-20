@@ -74,13 +74,17 @@ async function payX402(inflow: Inflow, instrumentId?: string, schemeFilter?: str
 }
 
 describe('Solana selection through the buyer SDK', () => {
-  it.each(['supported', 'limit', 'unknown', 'creation', 'malformed', 'mixed', 'empty', 'absent'])(
+  it.each(['supported', 'limit', 'unknown', 'creation', 'nested', 'bad-flag', 'malformed', 'mixed', 'empty', 'absent'])(
     'handles %s without another capability request',
     async (scenario) => {
       const network = 'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp';
       const splits = [
         { payTo: 'So11111111111111111111111111111111111111112', amount: '10' },
-        { payTo: '11111111111111111111111111111111', amount: '30' },
+        {
+          payTo: '11111111111111111111111111111111',
+          amount: '30',
+          ataCreationRequired: scenario === 'nested' ? true : scenario === 'bad-flag' ? 'true' : undefined,
+        },
       ];
       const offer: PaymentRequirements = {
         scheme: 'exact',
@@ -112,6 +116,7 @@ describe('Solana selection through the buyer SDK', () => {
         ),
         http.get(`${API}/v1/transactions/x402-supported`, () => {
           lookups++;
+          const maxSplits = ['supported', 'nested', 'bad-flag'].includes(scenario) ? 2 : 1;
           return HttpResponse.json({
             kinds:
               scenario === 'empty' || scenario === 'absent'
@@ -121,7 +126,7 @@ describe('Solana selection through the buyer SDK', () => {
                       scheme: 'exact',
                       network,
                       x402Version: 2,
-                      extra: scenario === 'unknown' ? {} : { maxSplits: scenario === 'supported' ? 2 : 1 },
+                      extra: scenario === 'unknown' ? {} : { maxSplits },
                     },
                   ],
           });
@@ -144,7 +149,7 @@ describe('Solana selection through the buyer SDK', () => {
           expect.stringContaining(
             scenario === 'limit'
               ? '2 secondary recipients'
-              : scenario === 'creation'
+              : scenario === 'creation' || scenario === 'nested'
                 ? 'token account creation'
                 : 'Seller does not accept',
           ),

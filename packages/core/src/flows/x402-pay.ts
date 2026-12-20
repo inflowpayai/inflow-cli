@@ -347,10 +347,20 @@ function solanaMismatch(client: X402InflowClient, { accepts }: PaymentRequired):
   )
     return;
   const extra: Record<string, unknown> | null | undefined = (offer as { extra?: Record<string, unknown> | null }).extra;
-  if (extra?.['ataCreationRequired'] === true) {
+  const splits = extra?.['splits'];
+  if (
+    extra?.['ataCreationRequired'] === true ||
+    (Array.isArray(splits) &&
+      splits.some(
+        (split: unknown) =>
+          typeof split === 'object' &&
+          split !== null &&
+          'ataCreationRequired' in split &&
+          split.ataCreationRequired === true,
+      ))
+  ) {
     return 'This Solana payment requires token account creation. InFlow requires existing recipient token accounts.';
   }
-  const splits = extra?.['splits'];
   if (!Array.isArray(splits) || !splits.length) return;
   const limit = splitLimit(client, offer.network);
   if (limit !== undefined && splits.length > limit) {
