@@ -57,7 +57,7 @@ function challenge(
   amount = '100',
   profile = terms.networkId,
   paymentMethodTypes = ['card', 'link'],
-  descriptions: { header?: string; request?: unknown } = {},
+  descriptions: { header?: string; request?: unknown; livemode?: boolean } = {},
   currency = 'usd',
   realm = 'seller.example',
 ) {
@@ -71,7 +71,11 @@ function challenge(
       amount,
       currency,
       description: descriptions.request,
-      methodDetails: { networkId: profile, paymentMethodTypes },
+      methodDetails: {
+        networkId: profile,
+        paymentMethodTypes,
+        ...(descriptions.livemode === undefined ? {} : { livemode: descriptions.livemode }),
+      },
     }),
   });
 }
@@ -127,6 +131,35 @@ describe('Stripe Link payment lifecycle', () => {
   });
 
   afterEach(async () => rm(directory, { recursive: true, force: true }));
+
+  it.each(['sandbox', 'production'] as const)(
+    'checks Stripe mode before selection and payment in %s',
+    async (environment) => {
+      const profile = environment === 'sandbox' ? terms.networkId : 'profile_live';
+      const service = new LinkPayments(environment, link, directory);
+      const offer = (livemode: boolean) => parseChallengeHeader(challenge('100', profile, ['card'], { livemode }));
+      const bad = offer(environment === 'sandbox');
+      expect(service.supportsCharge(bad, url, input)).toBe(false);
+      expect(service.supportsCharge(offer(environment === 'production'), url, input)).toBe(true);
+      await expect(service.pay(url, input, transport, { challenge: bad, cardId: 'pm_test' })).rejects.toMatchObject({
+        code: 'LINK_OFFER_ENVIRONMENT_MISMATCH',
+      });
+      expect(spies.create).not.toHaveBeenCalled();
+    },
+  );
+
+  it('skips a contradictory offer and refuses redemption if only that offer remains', async () => {
+    const bad = challenge('100', terms.networkId, ['card'], { livemode: true });
+    const good = challenge('100', terms.networkId, ['card'], { livemode: false });
+    seller.mockResolvedValueOnce(response(402, { 'www-authenticate': bad + ', ' + good }));
+    await payments.pay(url, input, transport);
+    expect(spies.create).toHaveBeenCalledOnce();
+    seller.mockResolvedValueOnce(response(402, { 'www-authenticate': bad }));
+    await expect(payments.fetch(id, url, input, transport, output)).rejects.toMatchObject({
+      code: 'LINK_OFFER_UNAVAILABLE',
+    });
+    expect(spies.redeem).not.toHaveBeenCalled();
+  });
 
   it('keeps a non-secret binding and uses the same Link ID across the lifecycle', async () => {
     await expect(payments.pay(url, input, transport)).resolves.toMatchObject({

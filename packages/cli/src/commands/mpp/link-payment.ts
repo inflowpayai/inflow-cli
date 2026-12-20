@@ -28,6 +28,7 @@ const chargeTerms = z.object({
   description: z.unknown().optional(),
   methodDetails: z.object({
     networkId: z.string(),
+    livemode: z.boolean().optional(),
     paymentMethodTypes: z.array(z.string()),
   }),
 });
@@ -124,10 +125,14 @@ function readCharge(challenge: MppChallenge) {
   )
     throw new Error();
   const terms = chargeTerms.parse(decode<unknown>(challenge.request, 'Stripe charge request'));
+  const { networkId, livemode } = terms.methodDetails;
+  if (livemode !== undefined && !matchesLinkProfile(networkId, livemode ? 'production' : 'sandbox')) {
+    throw new LinkCliError('LINK_OFFER_ENVIRONMENT_MISMATCH', 'The Stripe profile and livemode disagree.');
+  }
   const amount = Number(terms.amount);
   if (!terms.methodDetails.paymentMethodTypes.includes('card') || !Number.isSafeInteger(amount)) throw new Error();
   return {
-    networkId: terms.methodDetails.networkId,
+    networkId,
     amount,
     currency: terms.currency,
     description: typeof terms.description === 'string' ? terms.description : undefined,

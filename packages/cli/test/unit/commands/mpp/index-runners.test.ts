@@ -743,7 +743,9 @@ describe('mpp agent runners', () => {
     const fetch = vi
       .spyOn(globalThis, 'fetch')
       .mockImplementation(() => Promise.resolve(new Response('public content')));
-    const cli = createMppCli(inflow, storage, 'https://app', 'sandbox');
+    const link = new LinkPayments('sandbox');
+    vi.spyOn(link, 'readyCard').mockResolvedValue('pm_test');
+    const cli = createMppCli(inflow, storage, 'https://app', 'sandbox', link);
     const execute = async (args: string[]) => {
       const chunks: string[] = [];
       const exit = vi.fn();

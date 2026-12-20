@@ -406,6 +406,33 @@ describe('runMppPayPipeline', () => {
     },
   );
 
+  it.each([true, false])('never submits a managed Tempo proof (positive alternative: %s)', async (alternative) => {
+    const charge = challenge('tempo');
+    const proof = { ...charge, id: 'proof', request: encode({ amount: '000' }) };
+    const offers = alternative ? [proof, charge] : [proof];
+    server.use(
+      http.get(
+        SELLER,
+        () =>
+          new HttpResponse(null, {
+            status: 402,
+            headers: { 'WWW-Authenticate': offers.map(renderChallengeHeader).join(', ') },
+          }),
+      ),
+    );
+    const input = deps();
+    const create = vi.spyOn(input.client, 'createTransaction').mockRejectedValue(new Error('stop'));
+    const events = await collect(input);
+    if (alternative) {
+      expect(create).toHaveBeenCalledOnce();
+      expect(create.mock.calls[0]?.[0].challenge).toEqual(charge);
+    } else {
+      expect(create).not.toHaveBeenCalled();
+      expect(events.at(-1)).toMatchObject({ code: 'NO_INFLOW_MATCH' });
+      expect(events.at(-1)).toHaveProperty('message', expect.stringContaining('ownership'));
+    }
+  });
+
   it.each([
     { filter: undefined, selected: 'chal-inflow' },
     { filter: 'tempo', selected: 'chal-tempo' },

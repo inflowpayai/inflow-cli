@@ -43,6 +43,7 @@ import {
   type ChallengeFilters,
   filterChallenges,
   filterPayableChallenges,
+  isTempoProof,
   hasAnyChallengeFilter,
   resolveAcceptPaymentProbeOptions,
   INVALID_402_CODE,
@@ -393,7 +394,13 @@ export async function runMppPayPipeline(deps: MppPayPipelineDeps, emit: (event: 
         type: 'errored',
         ...(externalMatch !== undefined && unavailable !== undefined
           ? unavailable
-          : { code: NO_INFLOW_MATCH_CODE, message: NO_INFLOW_MATCH_MESSAGE }),
+          : {
+              code: NO_INFLOW_MATCH_CODE,
+              message:
+                challenges.length > 0 && challenges.every(isTempoProof)
+                  ? 'The seller requires a Tempo wallet ownership proof. An InFlow-managed wallet cannot prove individual ownership.'
+                  : NO_INFLOW_MATCH_MESSAGE,
+            }),
       });
       return;
     }

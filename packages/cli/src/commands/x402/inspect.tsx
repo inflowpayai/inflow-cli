@@ -13,6 +13,7 @@ import { Box, Text } from 'ink';
 import Spinner from 'ink-spinner';
 import type React from 'react';
 import { useEffect, useReducer } from 'react';
+import { z } from 'zod';
 import { useFlowExit } from '../../hooks/use-flow-exit.js';
 import { Table, type TableColumn } from '../../utils/table.js';
 
@@ -55,6 +56,44 @@ const COLUMNS: ReadonlyArray<TableColumn<InspectRow>> = [
 interface NoPaymentRow {
   field: string;
   value: string;
+}
+
+const amount = z.string().regex(/^[1-9]\d{0,19}$/);
+const recipient = z.object({ amount, payTo: z.string().regex(/^[1-9A-HJ-NP-Za-km-z]{32,44}$/) });
+const distributionSchema = recipient.extend({ splits: z.array(recipient).max(8) });
+
+function distribution(offer: InspectRow, index: number) {
+  if (offer.scheme !== 'exact' || typeof offer.network !== 'string' || !offer.network.startsWith('solana:'))
+    return null;
+  const splits: unknown = offer.extra?.['splits'];
+  if (!Array.isArray(splits) || splits.length === 0) return null;
+  const title = `Payment distribution · offer ${String(index + 1)} (base units)`;
+  const invalid = (
+    <Text key={index} color="yellow">
+      {title}: invalid split details
+    </Text>
+  );
+  const parsed = distributionSchema.safeParse({ amount: offer.amount, payTo: offer.payTo, splits });
+  if (!parsed.success) return invalid;
+  const { data } = parsed;
+  const remainder = data.splits.reduce((balance, split) => balance - BigInt(split.amount), BigInt(data.amount));
+  if (remainder <= 0n) return invalid;
+  return (
+    <Box key={index} marginTop={1} flexDirection="column">
+      <Text bold>{title}</Text>
+      <Table
+        columns={[
+          { header: 'Recipient', cell: (row) => row.payTo },
+          { header: 'Amount', cell: (row) => row.amount },
+        ]}
+        rows={[
+          { payTo: data.payTo, amount: String(remainder) },
+          ...data.splits,
+          { payTo: 'Total', amount: data.amount },
+        ]}
+      />
+    </Box>
+  );
 }
 
 const NO_PAYMENT_COLUMNS: ReadonlyArray<TableColumn<NoPaymentRow>> = [
@@ -158,6 +197,7 @@ export const InspectView: React.FC<InspectViewProps> = ({ url, method, deps, onC
       <Box marginTop={1}>
         <Table columns={COLUMNS} rows={result.accepts} />
       </Box>
+      {result.accepts.map(distribution)}
       <Box marginTop={1}>
         <Text dimColor>Use --format json to inspect extras values.</Text>
       </Box>

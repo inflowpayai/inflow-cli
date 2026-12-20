@@ -49,6 +49,29 @@ async function collect(filters: Partial<Parameters<typeof runMppInspectPipeline>
 }
 
 describe('runMppInspectPipeline', () => {
+  it('shows a Tempo proof without treating it as a payable charge', async () => {
+    const charge = challenge('tempo');
+    const offers = [{ ...charge, id: 'proof', request: encode({ amount: '0' }) }, charge];
+    server.use(
+      http.get(
+        SELLER,
+        () =>
+          new HttpResponse(null, {
+            status: 402,
+            headers: { 'WWW-Authenticate': offers.map(renderChallengeHeader).join(', ') },
+          }),
+      ),
+    );
+    expect((await collect()).at(-1)).toMatchObject({
+      type: 'challenges',
+      result: {
+        challenges: [
+          { id: 'proof', payable: false },
+          { id: charge.id, payable: true },
+        ],
+      },
+    });
+  });
   it.each([false, true])(
     'marks unsupported credential headers unavailable (valid alternative=%s)',
     async (alternative) => {

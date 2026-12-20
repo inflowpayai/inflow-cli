@@ -85,17 +85,17 @@ importers:
         specifier: ^0.7.1
         version: 0.7.1
       '@inflowpayai/mpp':
-        specifier: ^0.13.1
-        version: 0.13.1(mppx@0.18.1)
+        specifier: ^0.14.0
+        version: 0.14.0(mppx@0.22.14)
       '@inflowpayai/mpp-buyer':
-        specifier: ^0.9.1
-        version: 0.9.1(mppx@0.18.1)
+        specifier: ^0.11.0
+        version: 0.11.0(mppx@0.22.14)
       '@inflowpayai/x402':
-        specifier: ^0.13.0
-        version: 0.13.0(@x402/core@2.31.0)
+        specifier: ^0.13.2
+        version: 0.13.2(@x402/core@2.34.0)
       '@inflowpayai/x402-buyer':
-        specifier: ^0.13.0
-        version: 0.13.0(@x402/core@2.31.0)(viem@2.57.19)
+        specifier: ^0.13.2
+        version: 0.13.2(@x402/core@2.34.0)(viem@2.57.19)
       '@modelcontextprotocol/server':
         specifier: 2.0.0-alpha.4
         version: 2.0.0-alpha.4
@@ -103,8 +103,8 @@ importers:
         specifier: ^2.0.2
         version: 2.0.2
       '@x402/extensions':
-        specifier: ^2.31.0
-        version: 2.31.0(mppx@0.18.1)(typescript@5.9.3)
+        specifier: ^2.34.0
+        version: 2.34.0(mppx@0.22.14)(typescript@5.9.3)
       incur:
         specifier: ^0.4.5
         version: 0.4.19(patch_hash=d508a90fd4b7e496f156eb7f8e39778623ee357da5232765743580e320fa1c28)
@@ -156,17 +156,17 @@ importers:
         specifier: ^0.7.1
         version: 0.7.1
       '@inflowpayai/mpp':
-        specifier: ^0.13.1
-        version: 0.13.1(mppx@0.18.1)
+        specifier: ^0.14.0
+        version: 0.14.0(mppx@0.22.14)
       '@inflowpayai/mpp-buyer':
-        specifier: ^0.9.1
-        version: 0.9.1(mppx@0.18.1)
+        specifier: ^0.11.0
+        version: 0.11.0(mppx@0.22.14)
       '@inflowpayai/x402':
-        specifier: ^0.13.0
-        version: 0.13.0(@x402/core@2.31.0)
+        specifier: ^0.13.2
+        version: 0.13.2(@x402/core@2.34.0)
       '@inflowpayai/x402-buyer':
-        specifier: ^0.13.0
-        version: 0.13.0(@x402/core@2.31.0)(viem@2.57.19)
+        specifier: ^0.13.2
+        version: 0.13.2(@x402/core@2.34.0)(viem@2.57.19)
       '@offering-protocol/agent':
         specifier: ^0.7.0
         version: 0.7.0(@types/json-schema@7.0.15)
@@ -183,8 +183,8 @@ importers:
         specifier: ^2.1.0
         version: 2.1.9(supports-color@7.2.0)(vitest@2.1.9(@types/node@24.13.3)(msw@2.15.0(@types/node@24.13.3)(typescript@5.9.3))(supports-color@7.2.0))
       '@x402/extensions':
-        specifier: ^2.31.0
-        version: 2.31.0(mppx@0.18.1)(typescript@5.9.3)
+        specifier: ^2.34.0
+        version: 2.34.0(mppx@0.22.14)(typescript@5.9.3)
 
 packages:
 
@@ -846,28 +846,28 @@ packages:
   '@hyperjump/uri@1.3.9':
     resolution: {integrity: sha512-cxG5vyIdx3gUb/OQD/FDruQQcGNzF2aKTXWJ6LzlAC1kh97YZQSRsF3hL274xlTDJ1nWGJGRtknlW6ZpU3Ch+A==}
 
-  '@inflowpayai/mpp-buyer@0.9.1':
-    resolution: {integrity: sha512-RmwOFgq/BfWh9479lOykWn8ySazLXzwUuB9Tsy262HUMsqT1/CrX5kUcvpddVVuONkYem2l/9/Jr9znHEtqKNg==}
+  '@inflowpayai/mpp-buyer@0.11.0':
+    resolution: {integrity: sha512-1S3bXaU4Wvxd8dCUGXnYwbB1Hglz/5ZlVah+0fool20ifGWZtSc+bM62NddiSleGZtzRwdL5K7kiFd43MCWDuQ==}
     engines: {node: '>=22.0.0'}
     peerDependencies:
       '@modelcontextprotocol/sdk': '>=1.25.0'
-      mppx: ^0.18.1
+      mppx: ^0.22.14
     peerDependenciesMeta:
       '@modelcontextprotocol/sdk':
         optional: true
 
-  '@inflowpayai/mpp@0.13.1':
-    resolution: {integrity: sha512-FVNEIB4dnBTyyORY/F3+8DS8V2Ss9NuP2TcO3MjHZ//VbIZu95xOK73p0vKkEwTiKbQo52EabNawu1WqnBOgFA==}
+  '@inflowpayai/mpp@0.14.0':
+    resolution: {integrity: sha512-CqIE8rOyysS4WWbiWZqOUxxfvw4gU+8cRohWMxmSk+bqYc+exrNCck03H+phpoE0Gt9HNWZMSTis/+zwD46Mwg==}
     engines: {node: '>=22.0.0'}
     peerDependencies:
-      mppx: ^0.18.1
+      mppx: ^0.22.14
 
-  '@inflowpayai/x402-buyer@0.13.0':
-    resolution: {integrity: sha512-LUEyOsoemK5UHs3ftaF9T0GxgqKnWM5TXRSLlUdvunSp4tXZ0VcURDC1VgLM5/0D//beM6V6l/82uUGZ29fokQ==}
+  '@inflowpayai/x402-buyer@0.13.2':
+    resolution: {integrity: sha512-+CHBhDCiFiFKTExnumztHWvQefb1NvlRf76ME67vrXWm4aKt/TjG3pe0m0Z6VqHLxINui3/5yV+5NHyHvuYd2A==}
     engines: {node: '>=22.0.0'}
     peerDependencies:
-      '@x402/core': ^2.31.0
-      '@x402/evm': ^2.31.0
+      '@x402/core': ^2.34.0
+      '@x402/evm': ^2.34.0
       viem: ^2.56.3
     peerDependenciesMeta:
       '@x402/evm':
@@ -875,11 +875,11 @@ packages:
       viem:
         optional: true
 
-  '@inflowpayai/x402@0.13.0':
-    resolution: {integrity: sha512-C+bVZKU16gaijv+nP0UEkZKkw7lbE/ayMhr+diIt4ZriyydC6oZSYX5trVpE8H7ZZ37vCxL/rR+i+OGBmn14Mw==}
+  '@inflowpayai/x402@0.13.2':
+    resolution: {integrity: sha512-5CqzofMpl9HAbRaPBDW6tIo+HswtEeZQ4/khwkY4QBj7wXCxZqVpgLmuamlwB5Ez8jKZfvXtdCPX3qXLZWOu0g==}
     engines: {node: '>=22.0.0'}
     peerDependencies:
-      '@x402/core': ^2.31.0
+      '@x402/core': ^2.34.0
 
   '@inquirer/ansi@2.0.8':
     resolution: {integrity: sha512-WpQM+Ti6Z40EFwwt+uL2p4UabT+W179zHp6HhLVOzfbwnVn05IPO/eXIZXGNqcT1jbQ15SujNLzQ39k4QPPxBQ==}
@@ -1465,11 +1465,11 @@ packages:
   '@vitest/utils@2.1.9':
     resolution: {integrity: sha512-v0psaMSkNJ3A2NMrUEHFRzJtDPFn+/VWZ5WxImB21T9fjucJRmS7xCS3ppEnARb9y11OAzaD+P2Ps+b+BGX5iQ==}
 
-  '@x402/core@2.31.0':
-    resolution: {integrity: sha512-7ToCOwHfftfFEERW5Mp6Fc5U1+JrtCLTkbQnEVsBl13IutltP9lWIBYi/J+zy8vQWaLUmACq8A2qywzdt/RRIQ==}
+  '@x402/core@2.34.0':
+    resolution: {integrity: sha512-4cOv3NfmNOpiLVMY5H8EYPFOI6OXKds0DMZNlJX5jKkkO+352EoZjyUhsxMqTE0zXa5AQsFhby/a37o5gFJbtg==}
 
-  '@x402/extensions@2.31.0':
-    resolution: {integrity: sha512-hFq11UtXNWPirZSZjZuWFHvjetYvFQmkQSZcNEMaQYxOz70ZLNFmIdXfG2J/B8YGE2nS2d223Hz9Lnkrxw+Sqw==}
+  '@x402/extensions@2.34.0':
+    resolution: {integrity: sha512-pNRYp9BYZtYblXpFKPRdk3K4zV3joNT/4wI2XVSvJsa+eVv9TXtMw7+WwK6Pk1IeqYx10QqxHn41B3xfu72Czg==}
 
   abitype@1.2.3:
     resolution: {integrity: sha512-Ofer5QUnuUdTFsBRwARMoWKOH1ND5ehwYhJ3OJ/BQO+StkwQjHw0XyVh4vDttzHB7QOFhPHa/o413PJ82gU/Tg==}
@@ -2396,13 +2396,14 @@ packages:
   mlly@1.8.2:
     resolution: {integrity: sha512-d+ObxMQFmbt10sretNDytwt85VrbkhhUA/JBGm1MPaWJ65Cl4wOgLaB1NYvJSZ0Ef03MMEU/0xpPMXUIQ29UfA==}
 
-  mppx@0.18.1:
-    resolution: {integrity: sha512-NNlYs3iHldqV14n3nkBFyhzf+tc4UZVSYJpSwOmxIVz8KNtz1+HzHjnIluDD7RzmiX8S015YXX9o6odoXbmwjQ==}
+  mppx@0.22.14:
+    resolution: {integrity: sha512-kUjOPu+LVUnBGCPLDCM1+cjyBDbrQwVuobyVwGa6A+RSGNWa9RM/KTgvyTNOsokp7Weg85LayB2+roSuSUtc2Q==}
     hasBin: true
     peerDependencies:
       '@modelcontextprotocol/sdk': '>=1.25.0'
       '@stripe/agent-identity': '>=0.3.0'
       '@x402/core': '>=2.22.0'
+      '@x402/evm': '>=2.22.0'
       '@x402/express': '>=2.22.0'
       '@x402/hono': '>=2.22.0'
       '@x402/mcp': '>=2.22.0'
@@ -2418,6 +2419,8 @@ packages:
       '@stripe/agent-identity':
         optional: true
       '@x402/core':
+        optional: true
+      '@x402/evm':
         optional: true
       '@x402/express':
         optional: true
@@ -3736,26 +3739,26 @@ snapshots:
 
   '@hyperjump/uri@1.3.9': {}
 
-  '@inflowpayai/mpp-buyer@0.9.1(mppx@0.18.1)':
+  '@inflowpayai/mpp-buyer@0.11.0(mppx@0.22.14)':
     dependencies:
-      '@inflowpayai/mpp': 0.13.1(mppx@0.18.1)
-      mppx: 0.18.1(@x402/core@2.31.0)(typescript@5.9.3)(viem@2.57.19)
+      '@inflowpayai/mpp': 0.14.0(mppx@0.22.14)
+      mppx: 0.22.14(@x402/core@2.34.0)(typescript@5.9.3)(viem@2.57.19)
 
-  '@inflowpayai/mpp@0.13.1(mppx@0.18.1)':
+  '@inflowpayai/mpp@0.14.0(mppx@0.22.14)':
     dependencies:
-      mppx: 0.18.1(@x402/core@2.31.0)(typescript@5.9.3)(viem@2.57.19)
+      mppx: 0.22.14(@x402/core@2.34.0)(typescript@5.9.3)(viem@2.57.19)
 
-  '@inflowpayai/x402-buyer@0.13.0(@x402/core@2.31.0)(viem@2.57.19)':
+  '@inflowpayai/x402-buyer@0.13.2(@x402/core@2.34.0)(viem@2.57.19)':
     dependencies:
-      '@inflowpayai/x402': 0.13.0(@x402/core@2.31.0)
-      '@x402/core': 2.31.0
+      '@inflowpayai/x402': 0.13.2(@x402/core@2.34.0)
+      '@x402/core': 2.34.0
       bs58: 6.0.0
     optionalDependencies:
-      viem: 2.57.19(mppx@0.18.1)(typescript@5.9.3)(zod@4.6.7)
+      viem: 2.57.19(mppx@0.22.14)(typescript@5.9.3)(zod@4.6.7)
 
-  '@inflowpayai/x402@0.13.0(@x402/core@2.31.0)':
+  '@inflowpayai/x402@0.13.2(@x402/core@2.34.0)':
     dependencies:
-      '@x402/core': 2.31.0
+      '@x402/core': 2.34.0
 
   '@inquirer/ansi@2.0.8': {}
 
@@ -4092,7 +4095,7 @@ snapshots:
     dependencies:
       '@signinwithethereum/siwe-parser': 4.2.1
     optionalDependencies:
-      viem: 2.57.19(mppx@0.18.1)(typescript@5.9.3)(zod@4.6.7)
+      viem: 2.57.19(mppx@0.22.14)(typescript@5.9.3)(zod@4.6.7)
 
   '@toon-format/toon@2.3.1': {}
 
@@ -4308,20 +4311,20 @@ snapshots:
       loupe: 3.2.1
       tinyrainbow: 1.2.0
 
-  '@x402/core@2.31.0':
+  '@x402/core@2.34.0':
     dependencies:
       zod: 4.6.7
 
-  '@x402/extensions@2.31.0(mppx@0.18.1)(typescript@5.9.3)':
+  '@x402/extensions@2.34.0(mppx@0.22.14)(typescript@5.9.3)':
     dependencies:
       '@noble/curves': 1.9.1
       '@scure/base': 1.2.6
       '@signinwithethereum/siwe': 4.2.1(viem@2.57.19)
-      '@x402/core': 2.31.0
+      '@x402/core': 2.34.0
       ajv: 8.20.0
       jose: 5.10.0
       tweetnacl: 1.0.3
-      viem: 2.57.19(mppx@0.18.1)(typescript@5.9.3)(zod@4.6.7)
+      viem: 2.57.19(mppx@0.22.14)(typescript@5.9.3)(zod@4.6.7)
       zod: 4.6.7
     transitivePeerDependencies:
       - bufferutil
@@ -5342,14 +5345,14 @@ snapshots:
       pkg-types: 1.3.1
       ufo: 1.6.4
 
-  mppx@0.18.1(@x402/core@2.31.0)(typescript@5.9.3)(viem@2.57.19):
+  mppx@0.22.14(@x402/core@2.34.0)(typescript@5.9.3)(viem@2.57.19):
     dependencies:
       ox: 0.14.65(typescript@5.9.3)(zod@4.6.7)
       structured-headers: 2.1.0
-      viem: 2.57.19(mppx@0.18.1)(typescript@5.9.3)(zod@4.6.7)
+      viem: 2.57.19(mppx@0.22.14)(typescript@5.9.3)(zod@4.6.7)
       zod: 4.6.7
     optionalDependencies:
-      '@x402/core': 2.31.0
+      '@x402/core': 2.34.0
     transitivePeerDependencies:
       - typescript
 
@@ -5901,7 +5904,7 @@ snapshots:
 
   uuid@14.0.3: {}
 
-  viem@2.57.19(mppx@0.18.1)(typescript@5.9.3)(zod@4.6.7):
+  viem@2.57.19(mppx@0.22.14)(typescript@5.9.3)(zod@4.6.7):
     dependencies:
       '@noble/curves': 1.9.1
       '@noble/hashes': 1.8.0
@@ -5912,7 +5915,7 @@ snapshots:
       ox: 0.14.65(typescript@5.9.3)(zod@4.6.7)
       ws: 8.21.0
     optionalDependencies:
-      mppx: 0.18.1(@x402/core@2.31.0)(typescript@5.9.3)(viem@2.57.19)
+      mppx: 0.22.14(@x402/core@2.34.0)(typescript@5.9.3)(viem@2.57.19)
       typescript: 5.9.3
     transitivePeerDependencies:
       - bufferutil

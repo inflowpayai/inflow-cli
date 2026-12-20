@@ -41,6 +41,59 @@ afterEach(() => {
 });
 
 describe('InspectView', () => {
+  it.each(['split', 'empty', 'malformed', 'no remainder'])(
+    'renders %s Solana distribution safely',
+    async (scenario) => {
+      const document = decodePaymentRequiredHeader(multiAcceptHeader());
+      const total = '9007199254740993';
+      const splits =
+        scenario === 'empty'
+          ? []
+          : scenario === 'malformed'
+            ? [null]
+            : [{ payTo: '11111111111111111111111111111111', amount: scenario === 'split' ? '2' : total }];
+      const header = encodePaymentRequiredHeader({
+        ...document,
+        accepts: document.accepts.map((offer) =>
+          offer.scheme === 'exact'
+            ? {
+                ...offer,
+                network: 'solana:mainnet',
+                amount: total,
+                payTo: 'So11111111111111111111111111111111111111112',
+                extra: { splits },
+              }
+            : offer,
+        ),
+      });
+      vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+        new Response('', { status: 402, headers: { 'PAYMENT-REQUIRED': header } }),
+      );
+      const onComplete = vi.fn();
+      const url = 'https://seller.test';
+      const view = render(
+        <InspectView
+          url={url}
+          method="GET"
+          deps={{ url, probeOptions: { method: 'GET', headers: {} } }}
+          onComplete={onComplete}
+        />,
+      );
+      try {
+        await vi.waitFor(() => expect(onComplete).toHaveBeenCalledOnce());
+        const frame = view.lastFrame();
+        if (scenario === 'empty') expect(frame).not.toContain('Payment distribution');
+        else if (scenario === 'split') {
+          expect(frame).toContain('Payment distribution · offer 2');
+          expect(frame).toMatch(/So11111111111111111111111111111111111111112\s+9007199254740991/);
+          expect(frame).toMatch(/11111111111111111111111111111111\s+2/);
+          expect(frame).toMatch(/Total\s+9007199254740993/);
+        } else expect(frame).toContain('invalid split details');
+      } finally {
+        view.unmount();
+      }
+    },
+  );
   it('renders an authentication block without optional Service metadata', async () => {
     const url = 'https://seller.test';
     const onComplete = vi.fn();
