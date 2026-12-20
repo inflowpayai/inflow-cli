@@ -14,6 +14,7 @@ import {
 } from '@inflowpayai/x402-buyer';
 import { decodePaymentRequiredHeader, decodePaymentResponseHeader } from '@inflowpayai/x402/http';
 import type { PaymentRequired } from '@inflowpayai/x402/http';
+import { splitLimit } from './x402-supported.js';
 import { approvalUrlFor } from '../x402/dashboard-url.js';
 import { describeBody, type SellerProbeOptions, type SellerProbeResult } from '@inflowpayai/x402-buyer/probe';
 import { userFacingApiError } from './api-error.js';
@@ -335,6 +336,28 @@ function buildSigningContext(decoded: PaymentRequired): {
   };
 }
 
+function solanaMismatch(client: X402InflowClient, { accepts }: PaymentRequired): string | undefined {
+  const [offer] = accepts;
+  if (
+    accepts.length !== 1 ||
+    !offer ||
+    offer.scheme !== 'exact' ||
+    typeof offer.network !== 'string' ||
+    !offer.network.startsWith('solana:')
+  )
+    return;
+  const extra: Record<string, unknown> | null | undefined = (offer as { extra?: Record<string, unknown> | null }).extra;
+  if (extra?.['ataCreationRequired'] === true) {
+    return 'This Solana payment requires token account creation. InFlow requires existing recipient token accounts.';
+  }
+  const splits = extra?.['splits'];
+  if (!Array.isArray(splits) || !splits.length) return;
+  const limit = splitLimit(client, offer.network);
+  if (limit !== undefined && splits.length > limit) {
+    return `This Solana payment requires ${String(splits.length)} secondary recipients. InFlow advertised a limit of ${String(limit)}.`;
+  }
+}
+
 function cloneDecoded(input: PaymentRequired): DecodedHeader {
   const decoded: DecodedHeader = {
     x402Version: input.x402Version,
@@ -444,7 +467,7 @@ export async function runPayPipeline(deps: PayPipelineDeps, emit: (event: PayEve
       emit({
         type: 'errored',
         code: NO_INFLOW_MATCH_CODE,
-        message: warning ?? NO_INFLOW_MATCH_MESSAGE,
+        message: warning ?? solanaMismatch(deps.client, filtered) ?? NO_INFLOW_MATCH_MESSAGE,
       });
       return;
     }

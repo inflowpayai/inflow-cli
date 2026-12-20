@@ -73,6 +73,87 @@ async function payX402(inflow: Inflow, instrumentId?: string, schemeFilter?: str
   return events;
 }
 
+describe('Solana selection through the buyer SDK', () => {
+  it.each(['supported', 'limit', 'unknown', 'creation', 'malformed', 'mixed', 'empty', 'absent'])(
+    'handles %s without another capability request',
+    async (scenario) => {
+      const network = 'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp';
+      const splits = [
+        { payTo: 'So11111111111111111111111111111111111111112', amount: '10' },
+        { payTo: '11111111111111111111111111111111', amount: '30' },
+      ];
+      const offer: PaymentRequirements = {
+        scheme: 'exact',
+        network,
+        asset: 'USDC',
+        amount: '100',
+        payTo: 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA',
+        maxTimeoutSeconds: 60,
+        extra: {
+          splits:
+            scenario === 'empty' ? [] : scenario === 'absent' ? undefined : scenario === 'malformed' ? [{}] : splits,
+          ataCreationRequired: scenario === 'creation',
+        },
+      };
+      const accepts =
+        scenario === 'mixed' ? [offer, { ...offer, extra: { splits: [], ataCreationRequired: true } }] : [offer];
+      let lookups = 0;
+      const requests: unknown[] = [];
+      server.use(
+        http.get(
+          SELLER,
+          () =>
+            new HttpResponse(null, {
+              status: 402,
+              headers: {
+                'PAYMENT-REQUIRED': encodePaymentRequiredHeader({ x402Version: 2, resource: { url: SELLER }, accepts }),
+              },
+            }),
+        ),
+        http.get(`${API}/v1/transactions/x402-supported`, () => {
+          lookups++;
+          return HttpResponse.json({
+            kinds:
+              scenario === 'empty' || scenario === 'absent'
+                ? []
+                : [
+                    {
+                      scheme: 'exact',
+                      network,
+                      x402Version: 2,
+                      extra: scenario === 'unknown' ? {} : { maxSplits: scenario === 'supported' ? 2 : 1 },
+                    },
+                  ],
+          });
+        }),
+        http.post(`${API}/v1/transactions/x402`, async ({ request }) => {
+          requests.push(await request.json());
+          return HttpResponse.json({ transactionId: 'tx', approvalId: 'approval', approvalStatus: 'PENDING' });
+        }),
+      );
+      const events = await payX402(client());
+      expect(lookups).toBe(1);
+      if (scenario === 'supported') {
+        expect(requests).toHaveLength(1);
+        expect(JSON.stringify(requests)).toContain(JSON.stringify(splits));
+      } else {
+        expect(requests).toHaveLength(0);
+        expect(events.at(-1)).toMatchObject({ code: 'NO_INFLOW_MATCH' });
+        expect(events.at(-1)).toHaveProperty(
+          'message',
+          expect.stringContaining(
+            scenario === 'limit'
+              ? '2 secondary recipients'
+              : scenario === 'creation'
+                ? 'token account creation'
+                : 'Seller does not accept',
+          ),
+        );
+      }
+    },
+  );
+});
+
 describe('linked-card selection through real SDK clients', () => {
   it.each([
     { railFilter: 'balance' },

@@ -34,8 +34,15 @@ export function filterPayableChallenges(challenges: readonly MppChallenge[]): Mp
   return challenges.filter(isPayableChallenge);
 }
 
+export function isTempoProof(challenge: MppChallenge): boolean {
+  if (challenge.method !== METHOD_TEMPO || challenge.intent !== INTENT_CHARGE) return false;
+  const amount = decodeChallengeRequest(challenge)?.['amount'];
+  return typeof amount === 'string' && /^0+$/.test(amount);
+}
+
 export function isPayableChallenge(challenge: MppChallenge): boolean {
   return (
+    !isTempoProof(challenge) &&
     supportsMppCredentialHeader(challenge.header) &&
     SUPPORTED_ACCEPT_PAYMENT_CAPABILITIES.some(
       ({ method, intent }) => challenge.method === method && challenge.intent === intent,

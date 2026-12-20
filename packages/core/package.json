@@ -49,26 +49,26 @@
   },
   "peerDependencies": {
     "@aep-foundation/agent": "^0.7.1",
-    "@inflowpayai/mpp": "^0.13.1",
-    "@inflowpayai/mpp-buyer": "^0.9.1",
-    "@inflowpayai/x402": "^0.13.0",
-    "@inflowpayai/x402-buyer": "^0.13.0",
+    "@inflowpayai/mpp": "^0.14.0",
+    "@inflowpayai/mpp-buyer": "^0.11.0",
+    "@inflowpayai/x402": "^0.13.2",
+    "@inflowpayai/x402-buyer": "^0.13.2",
     "@offering-protocol/agent": "^0.7.0",
     "@offering-protocol/core": "^0.4.0",
     "@offering-protocol/directory": "^0.6.0",
-    "@x402/extensions": "^2.31.0"
+    "@x402/extensions": "^2.34.0"
   },
   "devDependencies": {
     "@aep-foundation/agent": "^0.7.1",
-    "@inflowpayai/mpp": "^0.13.1",
-    "@inflowpayai/mpp-buyer": "^0.9.1",
-    "@inflowpayai/x402": "^0.13.0",
-    "@inflowpayai/x402-buyer": "^0.13.0",
+    "@inflowpayai/mpp": "^0.14.0",
+    "@inflowpayai/mpp-buyer": "^0.11.0",
+    "@inflowpayai/x402": "^0.13.2",
+    "@inflowpayai/x402-buyer": "^0.13.2",
     "@offering-protocol/agent": "^0.7.0",
     "@offering-protocol/core": "^0.4.0",
     "@offering-protocol/directory": "^0.6.0",
     "@types/node": "^24.0.0",
-    "@x402/extensions": "^2.31.0",
+    "@x402/extensions": "^2.34.0",
     "@vitest/coverage-v8": "^2.1.0"
   }
 }

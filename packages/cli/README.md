@@ -994,6 +994,10 @@ with `Pay To` rendered verbatim (no truncation). The `Extra` column shows the co
 scheme-specific `extra` record (e.g. `assetName, name, version, assetTransferMethod` for EIP-3009, where `assetName` is
 the symbol `--asset-name` matches on); pass `--format json` to see the values.
 
+For a Solana split payment, the table shows the total price. The breakdown below it shows each secondary recipient’s
+share and the remainder paid to the primary recipient, all in base units. The shares are included in the price, not
+added to it. In JSON, read the secondary recipients from `extra.splits`.
+
 ```
 PAYMENT-REQUIRED for https://seller.example.com/api/widgets  ·  x402Version 2  ·  3 accepts
 
@@ -1134,13 +1138,17 @@ inflow mpp decode '<WWW-Authenticate: Payment value>'       # or a base64url cre
 inflow mpp supported                                        # methods the buyer can pay with: method -> intent -> rail -> currencies
 ```
 
+A zero-amount Tempo challenge asks for proof of wallet ownership. An InFlow-managed wallet cannot prove individual
+ownership, so `mpp inspect` marks the challenge unavailable and `mpp pay` skips it.
+
 ### Stripe Link payments
 
 To pay a seller that advertises a Stripe charge with `card` funding, [set up Link CLI](https://link.com/agents), sign in
 to Link with an eligible card, and sign in to InFlow. A usable Stripe charge ranks after InFlow instrument and before
 Visa CARD. Use `--payment-method stripe` to choose Stripe regardless of rank. Production authorizes a real charge.
 Sandbox uses Link test mode and requires a seller that advertises a Stripe test profile. Start and finish the payment in
-the same InFlow environment.
+the same InFlow environment. If the seller includes `livemode`, it must agree with the Stripe profile and the selected
+environment: `true` for production or `false` for sandbox.
 
 ```sh
 inflow mpp pay <seller_url> --payment-method stripe --format json
